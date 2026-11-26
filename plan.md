@@ -12,7 +12,7 @@ This is the build plan for V1 of FooterPilot (product description: `idea.md`). I
 
 ## 2. What V1 is
 
-A web app where a Google Workspace admin signs in, authorises FooterPilot once for the whole domain, designs one company signature from a template, and pushes it to every employee's Gmail. Employee details come from the Google directory and stay in sync automatically. A clickable promotional banner can be added, and clicks are counted. Small teams use it free with a "Powered by FooterPilot" link; larger teams pay per user per month. A public, no-sign-up signature generator brings in search traffic.
+A web app where a Google Workspace admin signs in, authorises FooterPilot once for the whole domain, designs one company signature from a template, and pushes it to every employee's Gmail. Employee details come from the Google directory and stay in sync automatically. A clickable promotional banner can be added, and clicks are counted. Small teams use it free with a "Powered by FooterPilot" link; larger teams pay per seat per month. A public, no-sign-up signature generator brings in search traffic.
 
 ## 3. Scope cuts versus idea.md
 
@@ -131,6 +131,7 @@ app/
   services/          # sync, deploy, links, assets, billing, plans
   google/            # gateway interfaces, real and fake implementations, fixtures
   storage/           # Storage interface, r2 and local backends
+  billing/           # BillingGateway interface, Razorpay and fake implementations
   signatures/        # schema.py, render.py, templates/, social icons list
   tasks/             # Procrastinate app and task definitions
   templates/         # Jinja pages and HTMX partials
@@ -150,11 +151,11 @@ UUID primary keys unless stated. All timestamps are `timestamptz` in UTC. Every 
 
 ### 6.1 Tables
 
-**organizations**: `id`, `domain` (unique), `name`, `google_customer_id`, `status` (`pending` | `connected` | `disconnected`), `owner_user_id` (nullable), `plan` (`free` | `paid`), `tracking_enabled` (default true), `daily_enforce` (default true), `connected_at`, `last_sync_at`, `last_sync_status`, `last_sync_error`, `created_at`.
+**organizations**: `id`, `domain` (unique), `name`, `google_customer_id`, `status` (`pending` | `connected` | `disconnected`), `owner_user_id` (nullable), `plan` (`free` | `paid`), `paid_seats` (nullable; the seats the paid plan covers), `tracking_enabled` (default true), `daily_enforce` (default true), `connected_at`, `last_sync_at`, `last_sync_status`, `last_sync_error`, `created_at`.
 
 **users** (admins who sign in): `id`, `org_id`, `email` (unique), `google_sub` (unique), `name`, `picture_url`, `created_at`, `last_login_at`.
 
-**employees**: `id`, `org_id`, `google_user_id`, `email`, `first_name`, `last_name`, `full_name`, `job_title`, `department`, `phone_work`, `phone_mobile`, `photo_url`, `photo_etag`, `status` (`active` | `suspended` | `removed`), `excluded` (bool, admin-controlled), `short_id` (8-char base62, unique, used in tracking URLs), `applied_hash`, `applied_at`, `apply_status` (`never` | `applied` | `failed` | `skipped` | `over_limit`), `apply_error`, `synced_at`. Unique on (`org_id`, `google_user_id`).
+**employees**: `id`, `org_id`, `google_user_id`, `email`, `first_name`, `last_name`, `full_name`, `job_title`, `department`, `phone_work`, `phone_mobile`, `photo_url`, `photo_etag`, `status` (`active` | `suspended` | `removed`), `excluded` (bool, admin-controlled), `short_id` (8-char base62, unique, used in tracking URLs), `applied_hash`, `applied_at`, `apply_status` (`never` | `applied` | `failed` | `skipped` | `over_limit`), `apply_error`, `synced_at`, `created_at` (decides who the plan covers first). Unique on (`org_id`, `google_user_id`).
 
 **signatures**: `id`, `org_id` (unique in V1), `draft_design` (JSONB), `published_design` (JSONB, nullable), `published_at`, `updated_at`.
 
@@ -168,7 +169,7 @@ UUID primary keys unless stated. All timestamps are `timestamptz` in UTC. Every 
 
 **deployments**: `id`, `org_id`, `trigger` (`manual` | `test` | `sync` | `enforce` | `plan_change`), `status` (`queued` | `running` | `completed` | `completed_with_errors` | `failed`), `total`, `succeeded`, `failed`, `skipped`, `created_by` (nullable user id), `created_at`, `finished_at`.
 
-**subscriptions**: `id`, `org_id` (unique), `razorpay_subscription_id` (unique), `razorpay_plan_id`, `status`, `quantity`, `current_start`, `current_end`, `cancel_at_cycle_end`, `updated_at`.
+**subscriptions**: `id`, `org_id` (indexed, not unique: a change of seats adds a row), `razorpay_subscription_id` (unique), `razorpay_plan_id`, `status`, `quantity`, `covered_quantity`, `starts_at`, `upfront_amount`, `currency`, `current_start`, `current_end`, `paid_through`, `last_event_at`, `created_at`, `updated_at`.
 
 **billing_events**: `id`, `razorpay_event_id` (unique), `event_type`, `payload` (JSONB), `received_at`, `processed_at`.
 
@@ -501,17 +502,20 @@ Done when:
 
 ## 15. Phase 7: Plans and billing (Razorpay)
 
-**Status: built (2026-11-25).** Verified in a browser in fake billing mode on a scratch database: the free limit and its notices, buying seats, adding seats (upfront charge, covered at once), choosing fewer seats (from the renewal), the renewal itself, a failed charge, cancelling and the return to free. Against Razorpay test mode the owner bought a first subscription through Checkout from the development machine, and the gateway calls were exercised directly (results in `README.md`). Still to run there: a seat change through Checkout, a renewal, a cancellation at cycle end, and the webhook, which needs the app on a public address.
+**Status: built (2026-11-26).** Verified in a browser in fake billing mode on a scratch database: the free limit and its notices, buying seats, adding seats (upfront charge, covered at once), choosing fewer seats (from the renewal), the renewal itself, a failed charge, cancelling and the return to free. Against Razorpay test mode, from the development machine, the owner has run: a first purchase through Checkout, adding a seat (the upfront amount was charged), the old subscription showing as Cancelled in Razorpay, a charge on the new subscription started from Razorpay's dashboard, the quote for fewer seats, cancelling, and buying again after cancelling (results in `README.md`). Still open, because they need a public address or the real date: the webhook, a renewal on its own date (successful and failed), and the return to free when the paid month runs out.
 
 Answers to the open points below, from Razorpay's documentation and test mode: quantity updates are refused for UPI, e-mandate and domestic-card subscriptions, so the planned seat sync is not possible; `total_count` is required, with a stated maximum length of 100 years in the API reference and 10 years in the integration guide, so 120 monthly cycles are used; the currency is the Razorpay plan's, international cards work for card subscriptions, and UPI is INR only.
 
 Deviations from the task list:
 - **Seats instead of automatic seat sync** (decided with the owner on 2026-11-25). The paid plan covers the number of seats bought, not every employee. More seats are bought with a following subscription that starts at the renewal, with the extra seats charged for a full month at approval. There is no daily seat sync (task 6) and the billed quantity never follows the directory by itself.
+- **Immediate cancellation instead of cancelling at cycle end** (task 7; decided with the owner on 2026-11-25). Razorpay's end-of-cycle cancellation left no visible trace, so FooterPilot cancels at Razorpay at once and keeps the time already paid for in `subscriptions.paid_through`. Subscribing again before that time runs out starts the new subscription when it ends.
 - Besides webhooks, the plan can change from an answer this server fetches from Razorpay's API (after a verified checkout, while the Billing page waits, in the daily check, and from a button). It is the same authoritative state, and it means a late or lost webhook does not strand a paying customer.
 - Over a plan's limit, deployments are not blocked outright. The employees the plan covers are still written and kept up to date; the rest are marked `over_limit`.
 - After a downgrade, or when seats are reduced, employees over the limit keep the signature they had, without updates. Nothing is removed from their mailboxes.
 - `paused` counts as free. `billing_events.payload` keeps only the subscription entity.
 - Fake billing mode (`BILLING_MODE`, `app/billing/fake.py`, `app/web/dev_billing.py`) was added so the whole flow can be exercised without a Razorpay account.
+- Billing dates are shown in the viewer's own time zone, for customers outside India.
+- The payment window suggests the admin's sign-in email but leaves the email and phone number editable (the owner's decision). Card saving in the window is switched off.
 
 **Goal:** a free tier with a Powered-by link and a paid per-user plan with self-serve checkout (idea.md 5.10).
 
@@ -557,6 +561,13 @@ Tasks:
 5. `render.yaml`: web service, worker service, Postgres, a pre-deploy step that runs Alembic and the Procrastinate schema command. Production environment variables documented.
 6. Empty states, loading states and error messages reviewed across every page. Mobile-friendly public pages.
 7. End-to-end run on the real test domain following a written checklist: sign up, connect, sync, design, test apply, apply to all, banner, click, upgrade, new hire, cancel, delete. Target: under 15 minutes from sign-up to signatures applied.
+8. Checks carried over from earlier phases, which need the public deployment (record results in `README.md`):
+   - Image upload to R2 (Phase 3).
+   - Layout, links and images in mail received by Outlook and Apple Mail (Phase 5).
+   - The banner image loading in a received email, and clicks counted from other devices (Phase 6).
+   - The Razorpay webhook: register it at the public address in test mode and confirm a purchase, a seat change and a cancellation each arrive and are applied (Phase 7).
+   - A renewal on its real date, successful and failed, and the return to free when a cancelled plan's paid month runs out (Phase 7).
+9. Switch billing to Razorpay live mode: live keys, a live plan, the webhook and its secret, and `BILLING_MODE=real`. "Delete account" must cancel every subscription row of the organisation (`billing_service.cancel` already does).
 
 Done when:
 - The production deployment passes the end-to-end checklist.
@@ -575,7 +586,8 @@ Settings to define in `config.py` and `.env.example`:
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Base64 service-account key |
 | `GOOGLE_DWD_CLIENT_ID` | Shown in the wizard |
 | `STORAGE_BACKEND`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL` | Image storage |
-| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_ID` | Billing |
+| `BILLING_MODE` | `fake` (development default, refused in production) or `real` |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_ID` | Billing (required when `BILLING_MODE=real`) |
 | `FREE_PLAN_MAX_EMPLOYEES` | Default 5 |
 | `PRICE_DISPLAY` | Text shown on the pricing page |
 | `SETUP_CALL_URL`, `SUPPORT_EMAIL` | Wizard and footer links |
@@ -592,6 +604,7 @@ The human owner provides these. Phases 0 to 1 need none of them; fake mode cover
 | Phase 3 | Cloudflare R2 bucket with a public custom domain and API keys |
 | Phase 7 | Razorpay account with Subscriptions enabled, a monthly per-unit plan, API keys and a webhook secret |
 | Phase 8 | Render account, production domain name, final legal text, price and free-tier limit |
+| Phase 8 | Razorpay live mode: live keys, a live monthly plan, the webhook registered at the public address, and international cards enabled on the account if selling outside India |
 
 ## 18. Known risks
 
@@ -600,4 +613,5 @@ The human owner provides these. Phases 0 to 1 need none of them; fake mode cover
 - **Employees can still edit their signature in Gmail.** Google offers no lock. The daily enforce run is the mitigation.
 - **Gmail's 10,000-character limit and HTML sanitising.** Keep templates lean and re-test rendering whenever a template changes.
 - **Click counts are approximate.** Mail security scanners follow links. V1 filters only obvious bots.
-- **Razorpay constraints** on quantity updates and international payments (see Phase 7 open points).
+- **Razorpay constraints.** A running subscription's quantity cannot be changed, which is why seats are bought with a following subscription (Phase 7). The price is in the plan's one currency (INR), international cards must be enabled on the account, and a monthly charge above ₹15,000 on a domestic card needs the customer's approval each time.
+- **The webhook is untested against real Razorpay** until the app has a public address. Until then the Billing page and the daily check ask Razorpay directly.

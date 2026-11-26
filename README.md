@@ -175,12 +175,15 @@ Checks in Razorpay test mode:
 | Gateway calls: create, fetch, cancel now, read the plan's price, refusals turned into messages | Work (2026-11-25) |
 | Creating a subscription with a future start and an upfront amount | Accepted by Razorpay (2026-11-25) |
 | Adding seats through Checkout: the upfront amount is what is charged at approval | Yes (2026-11-25): going from 4 to 5 seats, Razorpay's window asked for ₹99, and the fifth seat was covered once paid |
-| After a seat change the old subscription shows as Cancelled in Razorpay straight away | not yet run with the current code |
-| At the renewal the new subscription is charged, and only that one | not yet run |
-| Choosing fewer seats: only a small refunded amount at approval | not yet run |
+| After a seat change the old subscription shows as Cancelled in Razorpay | Yes (2026-11-26) |
+| A charge on the new subscription, started with "Charge this now" in Razorpay's dashboard | Works (2026-11-26): ₹495 for 5 seats was charged, the subscription became active and the Billing page was correct. The payment showed as waiting for a while before it completed |
+| Choosing fewer seats | The Billing page says the change starts at the renewal with nothing to pay today (2026-11-26). The small refunded amount in Razorpay's window was not recorded |
+| Cancelling: the subscription is Cancelled in Razorpay at once, and the Billing page says the paid plan lasts until the paid month ends | Yes (2026-11-26) |
+| Buying again after cancelling | Works (2026-11-26) |
+| The payment window lets the admin enter another email and a phone number | Yes (2026-11-26) |
 | The webhook reaches the app | not yet run (needs a public address) |
-| Cancelling: the subscription is Cancelled in Razorpay at once, and the paid plan lasts until the paid month ends | not yet run |
-| A renewal charge, successful and failed | not yet run |
+| A renewal on its real date, successful and failed | not yet run |
+| The return to free when a cancelled plan's paid month runs out | not yet run (automated tests only) |
 
 ## Signing in during development
 

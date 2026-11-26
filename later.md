@@ -23,7 +23,7 @@ Not part of V1. Do not build any of this until `plan.md` is complete and V1 has 
 - **More templates** and brand-coloured social icons.
 - **Alias support**: signatures for secondary "send as" addresses, and a shorter reply signature.
 - **Real-time directory updates**: Google push notifications instead of hourly polling.
-- **Email notifications**: deployment failures, lost connection, over-limit warnings, weekly click summary.
+- **Email notifications**: deployment failures, lost connection, over-limit warnings, a failed charge, a paid plan about to end, weekly click summary.
 - **Per-employee click reports**: the data is already collected (`click_events.employee_id`); only the UI is missing.
 - **Better bot filtering** for click counts, and an optional custom tracking domain per customer.
 - **Image uploads in the public generator**, plus saved signatures behind a free account.
@@ -54,7 +54,9 @@ shows employees how. Two ways other products remove the per-person step:
   link once.
 - **Refund or credit when seats are added late in a cycle**: extra seats cost a full month
   whatever day it is (the owner's decision). Proration is the alternative.
-- **Undo a scheduled cancellation or a scheduled change of seats.**
+- **Undo a scheduled change of seats or a cancellation without paying again.** Today a
+  cancellation is undone by subscribing again, which needs a new approval in the payment
+  window; a scheduled change of seats can only be replaced by another change.
 - **Monthly charges above ₹15,000 on domestic cards** need the customer's approval each
   time (a bank rule). Larger customers may need invoicing or another payment method.
 
