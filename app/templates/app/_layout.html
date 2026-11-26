@@ -4,7 +4,7 @@
 {% block meta %}
 <meta name="robots" content="noindex">
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<script src="{{ url_for('static', path='js/localdates.js') }}" defer></script>
+<script src="{{ static_url('js/localdates.js') }}" defer></script>
 {% endblock %}
 
 {% block body_attrs %}hx-headers='{"X-CSRF-Token": "{{ csrf_token() }}"}'{% endblock %}
@@ -16,6 +16,11 @@
 <a href="/app/designer" class="hover:text-slate-900">Signature</a>
 <a href="/app/banner" class="hover:text-slate-900">Banner</a>
 <a href="/app/analytics" class="hover:text-slate-900">Analytics</a>
+<a href="/app/billing" class="hover:text-slate-900">Billing</a>
+<a href="/app/settings" class="hover:text-slate-900">Settings</a>
+{% elif organization and organization.status == "disconnected" %}
+{# Disconnected: only the pages that still work. #}
+<a href="/app" class="hover:text-slate-900">Dashboard</a>
 <a href="/app/billing" class="hover:text-slate-900">Billing</a>
 <a href="/app/settings" class="hover:text-slate-900">Settings</a>
 {% endif %}

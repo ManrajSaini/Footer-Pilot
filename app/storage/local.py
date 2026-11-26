@@ -1,7 +1,10 @@
 """Files on local disk, served by the app at /media. Development and tests only."""
 
 import asyncio
+import shutil
 from pathlib import Path
+
+from app.storage import check_prefix
 
 
 class LocalStorage:
@@ -28,6 +31,18 @@ class LocalStorage:
     async def put(self, key: str, data: bytes, content_type: str) -> str:
         await asyncio.to_thread(self._write, self._path(key), data)
         return self.url(key)
+
+    async def delete_prefix(self, prefix: str) -> int:
+        check_prefix(prefix)
+        return await asyncio.to_thread(self._remove, self._path(prefix.rstrip("/")))
+
+    @staticmethod
+    def _remove(folder: Path) -> int:
+        if not folder.is_dir():
+            return 0
+        count = sum(1 for item in folder.rglob("*") if item.is_file())
+        shutil.rmtree(folder)
+        return count
 
     @staticmethod
     def _write(path: Path, data: bytes) -> None:

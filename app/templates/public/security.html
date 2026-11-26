@@ -1,0 +1,103 @@
+{% extends "public/_document.html" %}
+
+{% block title %}What FooterPilot can and cannot access | FooterPilot{% endblock %}
+
+{% block meta %}
+<link rel="canonical" href="{{ marketing_base_url }}/security">
+<meta name="description" content="FooterPilot gets two permissions in your Google Workspace: read the user directory and set Gmail signatures. It has no access to anyone's messages.">
+{% endblock %}
+
+{% block heading %}What we can and cannot access{% endblock %}
+{% block lead %}
+FooterPilot sets email signatures. It has no access to anyone's messages, and this
+page shows exactly why.
+{% endblock %}
+
+{% block document %}
+<h2>The two permissions</h2>
+<p>
+  Your super admin gives FooterPilot access once, in the Google Admin console, by
+  entering two permissions (Google calls them scopes). FooterPilot has these two and
+  no others:
+</p>
+<h3>1. Read your user directory</h3>
+<p><code>https://www.googleapis.com/auth/admin.directory.user.readonly</code></p>
+<p>
+  Used to read each person's name, job title, department, phone numbers, email
+  address, photo and whether their account is active. This is read-only: FooterPilot
+  cannot create, change or delete users.
+</p>
+<h3>2. Change basic Gmail settings</h3>
+<p><code>https://www.googleapis.com/auth/gmail.settings.basic</code></p>
+<p>
+  Used for one thing: writing the signature setting of each person's primary address.
+  Google's permission also covers other basic Gmail settings, such as mail filters
+  and the vacation responder. FooterPilot uses none of them: the only change it ever
+  makes is to the signature.
+</p>
+
+<h2>What FooterPilot cannot do</h2>
+<ul>
+  <li><strong>Read email.</strong> Neither permission gives access to messages, drafts, attachments or contacts.</li>
+  <li><strong>Send email.</strong> Neither permission allows it.</li>
+  <li><strong>Open, move or delete a message.</strong> FooterPilot has no access to messages at all.</li>
+  <li><strong>Set up forwarding or give anyone access to a mailbox.</strong> Google puts those behind a separate permission that FooterPilot does not ask for.</li>
+  <li><strong>See passwords.</strong> You sign in with Google. FooterPilot never sees a password and stores no sign-in tokens for your employees.</li>
+  <li><strong>Change your directory.</strong> Access to it is read-only.</li>
+</ul>
+<p>
+  Your email does not pass through FooterPilot. Gmail adds the signature itself, so
+  nothing about how your mail is sent or delivered changes.
+</p>
+
+<h2>What we store</h2>
+<ul>
+  <li><strong>The admin who signs in:</strong> name, email address, Google account ID and profile picture address.</li>
+  <li><strong>Your employees, from the directory:</strong> name, job title, department, work and mobile phone, email address, photo and account status.</li>
+  <li><strong>Your signature design:</strong> the settings you choose, your logo and your banner image.</li>
+  <li><strong>Clicks on counted links:</strong> which link, when, and whose signature it was in. No IP address and no browser details are stored with a click.</li>
+  <li><strong>Your plan:</strong> the state of your subscription (seats, status, renewal date). Card and bank details are entered at Razorpay and never reach FooterPilot.</li>
+</ul>
+<p>We do not store the content of any email, and we do not sell or share your data for advertising.</p>
+
+<h2>Where it is kept</h2>
+<ul>
+  <li><strong>The application and its database</strong> run on Render.</li>
+  <li><strong>Images</strong> (logo, banner, employee photos) are stored on Cloudflare R2 at public web addresses. They have to be public, because the email program of whoever receives a message loads them from there. The addresses are long and hard to guess, but anyone who has one can open that image.</li>
+  <li><strong>Payments</strong> are handled by Razorpay.</li>
+  {% if error_reporting %}<li><strong>Error reports</strong> go to Sentry. They contain technical details of the fault and no cookies, form contents or personal details.</li>{% endif %}
+</ul>
+<p>All connections to FooterPilot use HTTPS.</p>
+
+<h2>Cookies</h2>
+<p>
+  One cookie, set when you sign in or submit a form. It keeps you signed in for up to
+  14 days and protects forms against forged requests. There are no advertising or
+  analytics cookies, and the public pages set none at all.
+</p>
+
+<h2>How to remove access</h2>
+<p>You are in control, and removing access takes effect within minutes:</p>
+<ol>
+  <li>Open the Google Admin console and go to <strong>Security &gt; Access and data control &gt; API controls &gt; Domain-wide delegation</strong>.</li>
+  <li>Find the FooterPilot entry and delete it.</li>
+</ol>
+<p>
+  From that moment FooterPilot can neither read your directory nor change a signature.
+  Signatures already in Gmail stay as they are until someone edits them, so remove
+  them first (see below) if you want them gone.
+</p>
+<p>Inside FooterPilot, the Settings page has three ways to stop:</p>
+<ul>
+  <li><strong>Remove the signature from everyone</strong> empties the signature in Gmail for every person FooterPilot gave one to, and stops applying it. Do this before removing access if you want the signatures gone.</li>
+  <li><strong>Disconnect</strong> stops all reading and writing while keeping your account.</li>
+  <li><strong>Delete account</strong> removes your design, images, employee list and click counts for good.</li>
+</ul>
+
+<h2>Things worth knowing</h2>
+<ul>
+  <li>Employees can still edit their own signature in Gmail. Google offers no way to lock it. FooterPilot can put the company signature back once a day.</li>
+  <li>Click counts are approximate. Email security scanners open links too; the obvious ones are filtered out.</li>
+  <li>Counted links pass through FooterPilot on the way to your site. You can switch counting off in Settings, and links then go straight to your site.</li>
+</ul>
+{% endblock %}

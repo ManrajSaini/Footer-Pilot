@@ -3,7 +3,7 @@
 {% block title %}Banner | FooterPilot{% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/preview.js') }}" defer></script>
+<script src="{{ static_url('js/preview.js') }}" defer></script>
 {% endblock %}
 
 {% set input_class = "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs placeholder:text-slate-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100" %}

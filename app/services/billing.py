@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.billing.base import (
     BillingError,
     BillingGateway,
+    BillingRefused,
     PlanPrice,
     RemoteSubscription,
     parse_subscription,
@@ -574,6 +575,39 @@ async def cancel(
     await session.commit()
     logger.info("paid plan cancelled org_id=%s", organization.id)
     return changed
+
+
+async def close_all(
+    session: AsyncSession, gateway: BillingGateway, organization: Organization
+) -> int:
+    """Before an account is deleted: make sure Razorpay can never charge it again.
+
+    Every subscription that has not ended is cancelled there at once, including one
+    that was never paid (its payment window may still be open in a browser) and one
+    that is halted or paused. Returns how many were cancelled. Raises BillingError if
+    one could not be; those already cancelled stay cancelled, and the caller must
+    not go on to delete the account.
+    """
+    cancelled = 0
+    for row in await list_subscriptions(session, organization.id):
+        if row.status in ENDED:
+            continue
+        try:
+            remote = await gateway.cancel_subscription(
+                row.razorpay_subscription_id, at_cycle_end=False
+            )
+        except BillingRefused:
+            # Razorpay refuses to cancel what has already ended there. Ask, and only
+            # accept that answer.
+            remote = await gateway.fetch_subscription(row.razorpay_subscription_id)
+            if remote.status not in ENDED:
+                raise
+        row.status = remote.status
+        await session.commit()
+        cancelled += 1
+    if cancelled:
+        logger.info("all subscriptions closed org_id=%s cancelled=%s", organization.id, cancelled)
+    return cancelled
 
 
 async def organisations_to_reconcile(session: AsyncSession) -> list[uuid.UUID]:

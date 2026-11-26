@@ -188,7 +188,7 @@ async def test_apply_to_me_when_access_was_lost(client: AsyncClient, db, owner, 
     assert response.headers["HX-Redirect"] == "/app"  # the dashboard explains
 
     dashboard = await client.get("/app")
-    assert "lost access" in dashboard.text and "Reconnect" in dashboard.text
+    assert "is disconnected from" in dashboard.text and "Reconnect" in dashboard.text
     async with db.session() as session:
         assert (await session.get(Organization, owner.org_id)).status == OrgStatus.DISCONNECTED
 
@@ -363,7 +363,7 @@ async def test_deployment_stopped_by_lost_access_is_explained(
     assert (await client.get(f"/app/deployments/{run.id}")).headers["location"] == "/app/setup"
     # ...and the dashboard says why.
     dashboard = (await client.get("/app")).text
-    assert "lost access" in dashboard and "Stopped early" in dashboard
+    assert "is disconnected from" in dashboard and "Stopped early" in dashboard
 
 
 async def test_employees_page_shows_each_persons_result(

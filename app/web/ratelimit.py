@@ -45,9 +45,20 @@ class RateLimiter:
             self._hits = {}
 
 
+def client_key(request: Request) -> str:
+    """The caller's address. Behind the host's proxy this is the address the proxy
+    reports (uvicorn reads the forwarded headers; see `cli.web`)."""
+    return request.client.host if request.client else "unknown"
+
+
+def allowed(limiter: RateLimiter, request: Request) -> bool:
+    """Record a hit and say whether it is within the limit. For callers that want to
+    do less instead of refusing."""
+    return limiter.retry_after(client_key(request)) is None
+
+
 def enforce(limiter: RateLimiter, request: Request) -> None:
-    client = request.client.host if request.client else "unknown"
-    wait = limiter.retry_after(client)
+    wait = limiter.retry_after(client_key(request))
     if wait is not None:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,

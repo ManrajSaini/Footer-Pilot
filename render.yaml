@@ -1,0 +1,184 @@
+# Render Blueprint: one Docker image, run as a web service and as a worker, plus Postgres.
+# How to use it, and what to check on the first deploy: README.md, "Deploying to Render".
+#
+# Instance sizes (`plan`) are left out on purpose, so Render applies its smallest paid
+# size to each; change them in the Render dashboard. Background workers and the
+# pre-deploy command are not available on Render's free tier.
+#
+# Values marked `sync: false` are secrets or site-specific. Render asks for them when
+# the Blueprint is first applied; they are never stored in this file.
+
+databases:
+  - name: footerpilot-db
+    region: singapore
+    postgresMajorVersion: "17"
+    ipAllowList: [] # reachable only from the services below, not from the internet
+
+services:
+  - type: web
+    name: footerpilot-web
+    runtime: docker
+    region: singapore # same region as the database, so they talk over the private network
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    # Runs after the image is built and before it goes live: database migrations and
+    # the job queue's schema. A failure here stops the deploy.
+    preDeployCommand: python -m app.cli migrate
+    envVars:
+      - key: ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: footerpilot-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      # The public address of this service, for example https://app.example.com
+      # (no trailing slash). Google sign-in, tracked links and images are built on it.
+      - key: APP_BASE_URL
+        sync: false
+      - key: GOOGLE_MODE
+        value: real
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GOOGLE_DWD_CLIENT_ID
+        sync: false
+      - key: STORAGE_BACKEND
+        value: r2
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_PUBLIC_BASE_URL
+        sync: false
+      - key: BILLING_MODE
+        value: real
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: RAZORPAY_PLAN_ID
+        sync: false
+      - key: FREE_PLAN_MAX_EMPLOYEES
+        value: "5"
+      - key: PRICE_DISPLAY
+        sync: false
+      - key: SETUP_CALL_URL
+        sync: false
+      - key: SUPPORT_EMAIL
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  # The worker reads every setting from the web service, so each value is entered once.
+  # It needs all of them: it builds signatures (addresses, images, plan) and talks to
+  # Google and Razorpay itself.
+  - type: worker
+    name: footerpilot-worker
+    runtime: docker
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python -m app.cli worker
+    envVars:
+      - key: ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: footerpilot-db
+          property: connectionString
+      - key: SECRET_KEY
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: SECRET_KEY
+      - key: APP_BASE_URL
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: APP_BASE_URL
+      - key: GOOGLE_MODE
+        value: real
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: GOOGLE_OAUTH_CLIENT_ID
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: GOOGLE_OAUTH_CLIENT_SECRET
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: GOOGLE_SERVICE_ACCOUNT_JSON
+      - key: GOOGLE_DWD_CLIENT_ID
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: GOOGLE_DWD_CLIENT_ID
+      - key: STORAGE_BACKEND
+        value: r2
+      - key: R2_ACCOUNT_ID
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: R2_ACCOUNT_ID
+      - key: R2_ACCESS_KEY_ID
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: R2_ACCESS_KEY_ID
+      - key: R2_SECRET_ACCESS_KEY
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: R2_SECRET_ACCESS_KEY
+      - key: R2_BUCKET
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: R2_BUCKET
+      - key: R2_PUBLIC_BASE_URL
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: R2_PUBLIC_BASE_URL
+      - key: BILLING_MODE
+        value: real
+      - key: RAZORPAY_KEY_ID
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: RAZORPAY_KEY_ID
+      - key: RAZORPAY_KEY_SECRET
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: RAZORPAY_KEY_SECRET
+      - key: RAZORPAY_WEBHOOK_SECRET
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: RAZORPAY_WEBHOOK_SECRET
+      - key: RAZORPAY_PLAN_ID
+        fromService:
+          name: footerpilot-web
+          type: web
+          envVarKey: RAZORPAY_PLAN_ID
+      - key: FREE_PLAN_MAX_EMPLOYEES
+        value: "5"
+      # Entered here as well (it may be left empty), so job failures are reported too.
+      - key: SENTRY_DSN
+        sync: false

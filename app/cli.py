@@ -15,6 +15,7 @@ from pathlib import Path
 
 from app.config import get_settings
 from app.log import configure_logging
+from app.observability import init_sentry
 from app.runtime import run
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +43,8 @@ def web(args: argparse.Namespace) -> None:
 def worker(args: argparse.Namespace) -> None:
     from app.tasks import procrastinate_app
     from app.tasks.context import build_context, set_context
+
+    init_sentry(get_settings(), "worker")
 
     async def main() -> None:
         context = build_context(get_settings())

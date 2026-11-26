@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.db import Database
 from app.google import build_gateways
 from app.log import configure_logging
+from app.observability import init_sentry
 from app.storage import build_storage
 from app.storage.local import LocalStorage
 from app.tasks import procrastinate_app
@@ -41,6 +42,7 @@ from app.web import (
 from app.web.csrf import csrf_protect
 from app.web.deps import register_access_handlers
 from app.web.errors import register_error_handlers
+from app.web.security import SecurityHeadersMiddleware, security_headers
 from app.web.templating import STATIC_DIR
 
 SESSION_COOKIE = "fp_session"
@@ -50,6 +52,7 @@ SESSION_MAX_AGE = 14 * 24 * 60 * 60  # seconds
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
+    init_sentry(settings, "web")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -77,12 +80,20 @@ def create_app() -> FastAPI:
         same_site="lax",
         https_only=settings.is_production,
     )
+    # Added last, so it wraps everything above and every route.
+    app.add_middleware(SecurityHeadersMiddleware, headers=security_headers(settings))
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     register_error_handlers(app)
     register_access_handlers(app)
 
     app.state.generator_limiter = ratelimit.RateLimiter(
         generator.PREVIEW_RATE_LIMIT, generator.PREVIEW_RATE_WINDOW
+    )
+    app.state.sign_in_limiter = ratelimit.RateLimiter(
+        auth.SIGN_IN_RATE_LIMIT, auth.SIGN_IN_RATE_WINDOW
+    )
+    app.state.click_limiter = ratelimit.RateLimiter(
+        tracking.CLICK_RATE_LIMIT, tracking.CLICK_RATE_WINDOW
     )
 
     app.state.google = build_gateways(settings)

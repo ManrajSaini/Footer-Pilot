@@ -435,9 +435,13 @@ async def apply_to_everyone(
             )
 
     link = (f"/app/deployments/{running.id}", "See its progress") if running else None
-    return _apply_result(
-        request, "error", "The signature is already being applied. Wait for that to finish.", link
+    removing = running is not None and running.trigger == DeploymentTrigger.REMOVE
+    message = (
+        "The signature is being removed from every mailbox. Wait for that to finish."
+        if removing
+        else "The signature is already being applied. Wait for that to finish."
     )
+    return _apply_result(request, "error", message, link)
 
 
 @router.post("/app/designer/discard")

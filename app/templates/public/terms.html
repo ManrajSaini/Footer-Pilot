@@ -1,0 +1,87 @@
+{% extends "public/_document.html" %}
+
+{% block title %}Terms of service | FooterPilot{% endblock %}
+
+{% block meta %}
+<link rel="canonical" href="{{ marketing_base_url }}/terms">
+<meta name="description" content="The terms for using FooterPilot: accounts, plans and payment, your data, and how to leave.">
+{% endblock %}
+
+{% block heading %}Terms of service{% endblock %}
+{% block lead %}
+The agreement between you and FooterPilot when you use the service.
+{% endblock %}
+
+{% block document %}
+<h2>1. The service</h2>
+<p>
+  FooterPilot lets a Google Workspace administrator design one email signature and
+  apply it to the Gmail accounts in their domain, keep it up to date from the
+  directory, add a banner, and count clicks on its links. It is operated by
+  [legal name of the business], [registered address].
+</p>
+
+<h2>2. Your account</h2>
+<ul>
+  <li>You must be a super administrator of the Google Workspace domain you connect, and allowed by your organisation to accept these terms for it.</li>
+  <li>The first administrator to connect a domain is the only person who can manage it in FooterPilot.</li>
+  <li>You are responsible for what is done through your account, and for the content you put in signatures and banners.</li>
+</ul>
+
+<h2>3. Acceptable use</h2>
+<p>You agree not to:</p>
+<ul>
+  <li>put unlawful, misleading or harmful content, or links to it, in a signature or banner;</li>
+  <li>use the service for a domain you are not authorised to manage;</li>
+  <li>try to get around the plan's limits, or interfere with the service or other customers.</li>
+</ul>
+<p>We may suspend an account that breaks these rules.</p>
+
+<h2>4. Plans and payment</h2>
+<ul>
+  <li><strong>Free plan.</strong> Covers a limited number of employees and adds a "Powered by FooterPilot" link to each signature. The current limit is shown on the <a href="/pricing">pricing page</a>.</li>
+  <li><strong>Paid plan.</strong> You buy a number of seats, one for each employee who gets the signature. It is charged monthly in advance through Razorpay, and renews each month until you cancel.</li>
+  <li><strong>Adding seats.</strong> Extra seats are charged for a full month when you add them, whatever day of the month it is, and at the new total from your next renewal.</li>
+  <li><strong>Reducing seats.</strong> A lower number of seats applies from your next renewal.</li>
+  <li><strong>Cancelling.</strong> You can cancel at any time on the Billing page. You keep the paid plan until the end of the month you have paid for, and are not charged again.</li>
+  <li><strong>Refunds.</strong> [State the refund policy.]</li>
+  <li><strong>Taxes.</strong> [State whether prices include tax.]</li>
+  <li><strong>Price changes.</strong> [State how much notice is given before a price change.]</li>
+</ul>
+
+<h2>5. Your data</h2>
+<ul>
+  <li>Your directory data, design and images remain yours. You give us permission to use them only to provide the service.</li>
+  <li>How we handle personal data is set out in the <a href="/privacy">privacy policy</a>, and what we can reach in your Google Workspace on the <a href="/security">security page</a>.</li>
+  <li>You confirm that you are allowed to use your employees' details in their signatures.</li>
+</ul>
+
+<h2>6. What the service does not do</h2>
+<ul>
+  <li>Google lets employees edit their own signature, so we cannot guarantee that every email carries the company signature.</li>
+  <li>How a signature looks depends on the email program of the person reading it.</li>
+  <li>Click counts are approximate.</li>
+</ul>
+
+<h2>7. Availability and liability</h2>
+<p>
+  We work to keep the service running and correct, but it is provided as it is,
+  without a guarantee that it will be uninterrupted or free of faults.
+  [Limitation of liability: to be written with legal advice.]
+</p>
+
+<h2>8. Leaving</h2>
+<ul>
+  <li>You can disconnect your domain or delete your account at any time in Settings. Deleting the account cancels any subscription and removes your data as described in the privacy policy.</li>
+  <li>Signatures already in your employees' Gmail are not removed when you leave.</li>
+  <li>We may close an account that breaks these terms, or that has not been used for [period]. [State how notice is given.]</li>
+</ul>
+
+<h2>9. Changes to these terms</h2>
+<p>If we change these terms in a way that matters, we will say so on this page. [State how customers will be told.] Continuing to use the service after that means you accept the change.</p>
+
+<h2>10. Law</h2>
+<p>These terms are governed by the laws of [jurisdiction], and disputes go to the courts of [place].</p>
+{% endblock %}
+
+{% block updated %}Last updated: [date]. {% endblock %}

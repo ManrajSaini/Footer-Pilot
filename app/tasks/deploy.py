@@ -57,6 +57,38 @@ async def clear_signature_task(context: JobContext, employee_id: str) -> None:
     )
 
 
+@procrastinate_app.task(
+    name="deploy.remove_signature", queue="default", pass_context=True, retry=_RETRY
+)
+async def remove_signature_task(context: JobContext, employee_id: str, deployment_id: str) -> None:
+    services = get_context()
+    await deploy_service.remove_signature(
+        services.db,
+        services.google,
+        uuid.UUID(employee_id),
+        uuid.UUID(deployment_id),
+        final_attempt=context.job.attempts >= MAX_ATTEMPTS - 1,
+    )
+
+
+async def start_removal(
+    session: AsyncSession, organization: Organization, *, created_by: uuid.UUID | None = None
+) -> Deployment:
+    """Take the signature offline and queue one job per mailbox that has it.
+
+    Raises DeploymentInProgress while another run is writing mailboxes.
+    """
+    deployment, targets = await deploy_service.create_removal(
+        session, organization, created_by=created_by
+    )
+    for employee_id in targets:
+        # Same lock as applying, so a mailbox is only ever written by one job at a time.
+        await remove_signature_task.configure(lock=f"employee:{employee_id}").defer_async(
+            employee_id=str(employee_id), deployment_id=str(deployment.id)
+        )
+    return deployment
+
+
 async def change_exclusion(
     session: AsyncSession, organization: Organization, employee_id: uuid.UUID, excluded: bool
 ) -> Employee | None:

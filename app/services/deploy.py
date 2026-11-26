@@ -68,6 +68,10 @@ class NothingPublished(Exception):
     """There is no applied design to deploy."""
 
 
+# Runs the admin starts for every mailbox. Only one may be in progress at a time.
+COMPANY_WIDE = (DeploymentTrigger.MANUAL, DeploymentTrigger.REMOVE)
+
+
 def signature_hash(html: str) -> str:
     return hashlib.sha256(html.encode("utf-8")).hexdigest()
 
@@ -157,11 +161,13 @@ async def get_deployment(
 async def manual_deployment_in_progress(
     session: AsyncSession, org_id: uuid.UUID
 ) -> Deployment | None:
+    """The run the admin started for everyone (applying or removing) that is still
+    going, if there is one. The database allows only one at a time."""
     await expire_stale_deployments(session, org_id)
     result = await session.execute(
         select(Deployment).where(
             Deployment.org_id == org_id,
-            Deployment.trigger == DeploymentTrigger.MANUAL,
+            Deployment.trigger.in_(COMPANY_WIDE),
             Deployment.status.in_(IN_PROGRESS),
         )
     )
@@ -292,7 +298,15 @@ async def _record(
     if outcome is ApplyStatus.APPLIED:
         employee.applied_hash = digest
         employee.applied_at = datetime.now(UTC)
+    await _tally(session, deployment_id, outcome)
+    await session.commit()
 
+
+async def _tally(
+    session: AsyncSession, deployment_id: uuid.UUID | None, outcome: ApplyStatus
+) -> None:
+    """Add one mailbox to a deployment's totals (APPLIED counts as succeeded), and
+    close the deployment if it was the last. The caller commits."""
     if deployment_id is not None:
         column = {
             ApplyStatus.APPLIED: Deployment.succeeded,
@@ -326,7 +340,6 @@ async def _record(
                 }
             )
         )
-    await session.commit()
 
 
 async def _connection_lost(
@@ -425,6 +438,10 @@ async def apply_signature(
         organization = await session.get(Organization, deployment.org_id)
         signature = await signature_service.get_signature(session, organization.id)
 
+        if signature is None or signature.published_design is None:
+            # Taken offline since this job was queued ("Remove from everyone").
+            return ApplyOutcome(None)
+
         if not employee.is_active or employee.excluded:
             await _record(
                 session, employee, deployment_id, ApplyStatus.SKIPPED, error=SKIP_NOT_ELIGIBLE
@@ -486,6 +503,147 @@ async def clear_signature(
         await session.commit()
         logger.info("signature removed for excluded employee org_id=%s", employee.org_id)
         return True
+
+
+# --- Removing the signature from everyone -----------------------------------------------
+
+
+def _has_our_signature(org_id: uuid.UUID):
+    """Mailboxes FooterPilot wrote a signature to, whatever the person's status now."""
+    return (Employee.org_id == org_id, Employee.applied_hash.is_not(None))
+
+
+async def count_with_signature(session: AsyncSession, org_id: uuid.UUID) -> int:
+    result = await session.execute(
+        select(func.count()).select_from(Employee).where(*_has_our_signature(org_id))
+    )
+    return result.scalar_one()
+
+
+async def employees_with_signature(session: AsyncSession, org_id: uuid.UUID) -> list[Employee]:
+    result = await session.execute(
+        select(Employee)
+        .where(*_has_our_signature(org_id))
+        .order_by(func.lower(Employee.full_name), Employee.email)
+    )
+    return list(result.scalars())
+
+
+async def create_removal(
+    session: AsyncSession, organization: Organization, *, created_by: uuid.UUID | None = None
+) -> tuple[Deployment, list[uuid.UUID]]:
+    """Take the signature offline and record a run that removes it from every mailbox
+    FooterPilot wrote it to. The caller queues the work.
+
+    The live design is withdrawn first (the draft is kept), which is what stops the
+    hourly sync, the daily re-apply and plan changes from putting the signature back.
+    "Apply to everyone" makes it live again.
+
+    Raises DeploymentInProgress while any other run is writing mailboxes: a mailbox
+    being written now could otherwise be missed.
+    """
+    if await deployment_in_progress(session, organization.id) is not None:
+        raise DeploymentInProgress
+
+    signature = await signature_service.get_signature(session, organization.id)
+    if signature is not None:
+        signature.published_design = None
+        signature.published_at = None
+
+    # People FooterPilot could not give the signature to ("failed", "skipped") have
+    # nothing to remove, and that result no longer means anything: start them afresh.
+    await session.execute(
+        update(Employee)
+        .where(
+            Employee.org_id == organization.id,
+            Employee.applied_hash.is_(None),
+            Employee.apply_status.in_([ApplyStatus.FAILED, ApplyStatus.SKIPPED]),
+        )
+        .values(apply_status=ApplyStatus.NEVER, apply_error=None)
+    )
+
+    result = await session.execute(
+        select(Employee.id).where(*_has_our_signature(organization.id)).order_by(Employee.email)
+    )
+    targets = list(result.scalars())
+    deployment = Deployment(
+        id=uuid.uuid4(),
+        org_id=organization.id,
+        trigger=DeploymentTrigger.REMOVE,
+        created_by=created_by,
+        total=len(targets),
+        status=DeploymentStatus.RUNNING if targets else DeploymentStatus.COMPLETED,
+        finished_at=None if targets else datetime.now(UTC),
+    )
+    session.add(deployment)
+    try:
+        await session.commit()
+    except IntegrityError as error:
+        # Someone started "Apply to everyone" at the same moment.
+        await session.rollback()
+        raise DeploymentInProgress from error
+    logger.info(
+        "removal created org_id=%s deployment_id=%s total=%s",
+        organization.id,
+        deployment.id,
+        len(targets),
+    )
+    return deployment, targets
+
+
+async def remove_signature(
+    db: Database,
+    google: GoogleGateways,
+    employee_id: uuid.UUID,
+    deployment_id: uuid.UUID,
+    *,
+    final_attempt: bool = False,
+) -> ApplyOutcome:
+    """Empty one mailbox's signature, as part of a removal run.
+
+    Only a mailbox FooterPilot wrote to is touched. Raises RetryableError (unless
+    `final_attempt`), which the job queue retries.
+    """
+    async with db.session() as session:
+        deployment = await session.get(Deployment, deployment_id)
+        if deployment is None or not deployment.in_progress:
+            return ApplyOutcome(None)
+        employee = await session.get(Employee, employee_id)
+        if employee is None or employee.org_id != deployment.org_id:
+            return ApplyOutcome(None)
+        organization = await session.get(Organization, deployment.org_id)
+
+        wrote = False
+        if employee.applied_hash is not None:
+            try:
+                await google.gmail.set_signature(employee.email, "")
+                wrote = True
+            except NotAuthorizedError:
+                await _connection_lost(session, organization, deployment_id)
+                return ApplyOutcome(None)
+            except SkipError:
+                pass  # the mailbox is gone, so there is nothing left to remove
+            except RetryableError:
+                if not final_attempt:
+                    raise
+                await _record(
+                    session, employee, deployment_id, ApplyStatus.FAILED, error=FAIL_NOT_REMOVED
+                )
+                return ApplyOutcome(ApplyStatus.FAILED, FAIL_NOT_REMOVED)
+            except PermanentError:
+                await _record(
+                    session, employee, deployment_id, ApplyStatus.FAILED, error=FAIL_NOT_REMOVED
+                )
+                return ApplyOutcome(ApplyStatus.FAILED, FAIL_NOT_REMOVED)
+
+        # Back to how a mailbox we never wrote to is recorded.
+        employee.applied_hash = None
+        employee.applied_at = None
+        employee.apply_status = ApplyStatus.NEVER
+        employee.apply_error = None
+        await _tally(session, deployment_id, ApplyStatus.APPLIED)
+        await session.commit()
+        return ApplyOutcome(ApplyStatus.NEVER, wrote=wrote)
 
 
 class NotInDirectory(Exception):

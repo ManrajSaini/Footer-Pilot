@@ -167,7 +167,7 @@ UUID primary keys unless stated. All timestamps are `timestamptz` in UTC. Every 
 
 **click_events**: `id` (bigserial), `org_id`, `link_id`, `employee_id` (nullable), `clicked_at`, `is_bot`. Indexes on (`org_id`, `clicked_at`) and (`link_id`, `clicked_at`). No IP address or full user agent is stored.
 
-**deployments**: `id`, `org_id`, `trigger` (`manual` | `test` | `sync` | `enforce` | `plan_change`), `status` (`queued` | `running` | `completed` | `completed_with_errors` | `failed`), `total`, `succeeded`, `failed`, `skipped`, `created_by` (nullable user id), `created_at`, `finished_at`.
+**deployments**: `id`, `org_id`, `trigger` (`manual` | `test` | `sync` | `enforce` | `plan_change` | `remove`), `status` (`queued` | `running` | `completed` | `completed_with_errors` | `failed`), `total`, `succeeded`, `failed`, `skipped`, `created_by` (nullable user id), `created_at`, `finished_at`.
 
 **subscriptions**: `id`, `org_id` (indexed, not unique: a change of seats adds a row), `razorpay_subscription_id` (unique), `razorpay_plan_id`, `status`, `quantity`, `covered_quantity`, `starts_at`, `upfront_amount`, `currency`, `current_start`, `current_end`, `paid_through`, `last_event_at`, `created_at`, `updated_at`.
 
@@ -313,6 +313,22 @@ Established in Phase 7:
 - Dates a customer compares with their bank or Razorpay go through the `local_date` filter: a `<time>` element that `static/js/localdates.js` rewrites in the viewer's time zone.
 - The `job_queue` test fixture empties Procrastinate's periodic registry. A worker that starts within ten minutes of a scheduled time queues that job itself, which made tests fail just after each hour.
 - Tests set `FREE_PLAN_MAX_EMPLOYEES=50` so the fake directory fits; tests of the limit lower it with `monkeypatch.setattr(get_settings(), "free_plan_max_employees", 5)`. `app.state.billing` is the fake gateway, which records what each subscription was created with and every cancellation, and can be told to fail.
+
+Established in Phase 8:
+
+- Security headers are set for every response in `app/web/security.py`. Templates must not contain inline `<script>` blocks, `on...` attributes or `javascript:` addresses, and the only outside script host is Razorpay; tests in `tests/test_security.py` enforce both. A new outside host (script, frame or API call from the browser) needs a matching entry in `content_security_policy`.
+- Pages under `/app`, `/auth` and `/dev` are sent with `Cache-Control: no-store`.
+- Templates link to stylesheets and scripts with `static_url('css/app.css')`, which adds the file's content hash (`?v=...`). A changed file therefore has a new address and is never served stale from a browser's cache; an address with a hash is sent as cacheable for a year. Do not pass a template variable called `static_url`: it would hide the function.
+- `tests/conftest.py` sets every setting that could come from a developer's `.env` (support address, Sentry, Razorpay, R2), so nothing real reaches a test run.
+- Rate limits are `RateLimiter` objects on `app.state` (`generator_limiter`, `sign_in_limiter`, `click_limiter`). Use `ratelimit.enforce` to refuse with a 429, or `ratelimit.allowed` to carry on with less.
+- Leaving is in `app/services/offboarding.py`. `disconnect` only marks the organisation and stops its runs. `delete_account` cancels every open subscription first (`billing_service.close_all`) and refuses to delete if that fails, then deletes the organisation row (every table goes with it through `ON DELETE CASCADE`), then the stored files. A new table must keep that cascade; `test_delete_removes_every_row_and_file` checks every table that has an `org_id`.
+- Removing the signature from everyone is a deployment with the trigger `remove` (`create_removal`, `remove_signature` in `services/deploy.py`). It first sets `published_design` to NULL, which is what keeps every automatic run from applying the signature again, then empties each mailbox whose `applied_hash` is set. It refuses to start while another run is writing mailboxes, and a partial unique index allows only one of "apply to everyone" and "remove from everyone" at a time. The progress page and the dashboard word a `remove` run differently (`removing` in the templates).
+- `signatures.published_design` is declared with `none_as_null=True`. Without it, assigning `None` stores the JSON value `null`, which `IS NOT NULL` queries then treat as a live design.
+- Every stored file lives under `orgs/<organisation id>/`, which is what makes deleting an account's files possible. `Storage.delete_prefix` refuses anything wider than one such folder.
+- Routes that must work while a domain is disconnected use `require_set_up_org` (dashboard, billing, settings). Everything else uses `current_org` and sends a disconnected admin to the wizard.
+- Error reporting is started by `init_sentry` in both processes and sends no personal data (`app/observability.py`). The installed Sentry SDK is version 3, whose privacy options are the `data_collection` dictionary, not the older `send_default_pii`.
+- The long text pages (security, privacy, terms) extend `public/_document.html`. Privacy and terms carry a draft notice until `draft=True` is removed in `app/web/public.py`. The security page must stay true: a test compares the scopes it shows with the ones in `app/google/`.
+- `render.yaml` lists every production setting once, on the web service; the worker reads them from there. A new setting needs an entry in both lists.
 
 ## 8. Phase 0: Foundations
 
@@ -550,6 +566,25 @@ Done when:
 - Cancelling returns it to free at cycle end and the free-plan rules apply.
 
 ## 16. Phase 8: Trust pages, hardening and launch
+
+**Status: built, not yet deployed (2026-11-26).** Everything that can be done without the production accounts is in place and verified on the development machine:
+
+- In a browser, in fake mode on a scratch database: every public page at phone width, the three new pages, the generator and designer previews under the new security policy (nothing blocked), the settings page, disconnecting, reconnecting and deleting an account.
+- Razorpay's real payment window (test mode) opens under the security policy.
+- The Docker image builds, and started in production mode (dummy credentials, scratch database) it migrates, serves `/healthz`, sends the HTTPS-only headers, marks the session cookie `Secure`, has no development routes, and its worker logs the heartbeat.
+- `pip-audit` reports no known vulnerabilities.
+
+Still to do, all of which need the owner's accounts: apply `render.yaml` on Render (it has never been applied), run the launch checklist and the carried-over checks in `README.md` on the production deployment, have the privacy policy and terms reviewed, and switch Razorpay to live mode.
+
+Deviations from the task list:
+- **"Remove the signature from everyone" was added** (asked for by the owner on 2026-11-26; it was a V2 item). Without it, a customer who left had no way to take the signatures out of Gmail except excluding people one by one.
+- **Deleting an account breaks images and counted links in emails already sent**, and in any signature still in a mailbox, because the stored images and link records are deleted as the task asks. The confirmation dialog says so and points to the removal above. Keeping old links working after deletion is in `later.md`.
+- Stored webhook events (`billing_events`) are kept when an account is deleted, as the record of payments. They hold a subscription's state only.
+- Settings and Billing stay reachable while a domain is disconnected, so the admin can cancel the plan or delete the account from there.
+- A caller over the limit on `/c/` is still redirected; only the recording is skipped. A link in an email must always open.
+- The security policy allows `'unsafe-eval'` for scripts (Alpine.js and HTMX need it) and inline styles (signature previews need them). Inline scripts stay blocked.
+- The security page says FooterPilot has no access to messages, and names the other Gmail settings the second permission covers (filters, vacation responder), which FooterPilot does not use. That is more exact than "cannot delete email".
+- The 500 page is sent outside the header middleware, so it alone carries no security headers. It shows no customer data.
 
 **Goal:** safe to put in front of real customers (idea.md 5.11).
 

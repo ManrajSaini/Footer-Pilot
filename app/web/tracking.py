@@ -16,8 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.services import links as link_service
 from app.services.links import TOKEN_LENGTH
+from app.web import ratelimit
 
 router = APIRouter()
+
+CLICK_RATE_LIMIT = 120  # recorded clicks per client IP ...
+CLICK_RATE_WINDOW = 60  # ... per this many seconds
 
 _TOKEN = re.compile(rf"[A-Za-z0-9]{{{TOKEN_LENGTH}}}")
 _SHORT_ID = re.compile(r"[A-Za-z0-9_-]{1,16}")
@@ -41,7 +45,11 @@ async def click(
     if not _TOKEN.fullmatch(token):
         raise HTTPException(status_code=404)
 
-    if request.method == "HEAD":
+    # A link in an email must always open, so a caller over the limit is still sent
+    # on. Its clicks are just not recorded: one address cannot inflate the counts or
+    # fill the table.
+    within_limit = ratelimit.allowed(request.app.state.click_limiter, request)
+    if request.method == "HEAD" or not within_limit:
         # Link checkers ask with HEAD. They get the same answer; nothing is recorded.
         target = await link_service.destination(session, token)
     else:

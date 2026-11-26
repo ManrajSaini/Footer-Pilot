@@ -300,7 +300,7 @@ async def test_lost_access_sends_the_owner_back_to_the_wizard(
     assert (await organization(db, owner.org_id)).status == OrgStatus.DISCONNECTED
     response = await client.get("/app/employees")
     assert response.headers["location"] == "/app/setup"
-    assert "lost access" in (await client.get("/app/setup")).text
+    assert "is disconnected from" in (await client.get("/app/setup")).text
 
 
 @pytest.mark.parametrize("path", ["/app/employees/sync-status?view=nope"])

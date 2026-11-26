@@ -1,0 +1,101 @@
+{% extends "public/_document.html" %}
+
+{% block title %}Privacy policy | FooterPilot{% endblock %}
+
+{% block meta %}
+<link rel="canonical" href="{{ marketing_base_url }}/privacy">
+<meta name="description" content="What personal data FooterPilot collects, why, where it is kept, and how to have it deleted.">
+{% endblock %}
+
+{% block heading %}Privacy policy{% endblock %}
+{% block lead %}
+What personal data FooterPilot collects, what it is used for, and how to have it deleted.
+{% endblock %}
+
+{% block document %}
+<h2>Who we are</h2>
+<p>
+  FooterPilot is operated by [legal name of the business], [registered address]
+  ("FooterPilot", "we"). You can reach us at
+  {% if support_email %}<a href="mailto:{{ support_email }}">{{ support_email }}</a>{% else %}[contact email]{% endif %}.
+</p>
+<p>
+  When a company uses FooterPilot for its employees, that company decides what the
+  data is used for and we handle it on the company's behalf. If you are an employee
+  with a question about your details in a signature, please ask your company's
+  Google Workspace administrator first.
+</p>
+
+<h2>What we collect</h2>
+<h3>From the administrator who signs in</h3>
+<ul>
+  <li>Name, email address, Google account ID and profile picture address, received from Google at sign-in.</li>
+  <li>The time of the last sign-in.</li>
+</ul>
+<h3>From the company's Google Workspace directory</h3>
+<ul>
+  <li>For each employee: name, job title, department, work and mobile phone number, email address, profile photo and whether the account is active.</li>
+</ul>
+<h3>From using the service</h3>
+<ul>
+  <li>The signature design, logo and banner image the administrator provides.</li>
+  <li>For each click on a counted link in a signature: which link, the time, and which employee's signature it was in. We do not store the IP address or browser details of the person who clicked with it.</li>
+  <li>Server logs. Like any website, our servers keep a short-lived technical log of requests, which includes IP addresses. It is used to keep the service secure and to find faults, and is kept for [log retention period].</li>
+  <li>The state of the company's subscription: number of seats, status and renewal date.</li>
+</ul>
+<h3>What we do not collect</h3>
+<ul>
+  <li>The content of any email, or any contact, calendar or file. FooterPilot has no access to them. See <a href="/security">what we can and cannot access</a>.</li>
+  <li>Card or bank details. They are entered at Razorpay, our payment provider, and never reach us.</li>
+  <li>Data from the public signature generator. What you type there is used to draw the preview and is not stored.</li>
+</ul>
+
+<h2>What we use it for</h2>
+<ul>
+  <li>To build each employee's signature and write it to their Gmail.</li>
+  <li>To keep signatures up to date when the directory changes.</li>
+  <li>To show the administrator how often links were clicked.</li>
+  <li>To charge for the paid plan.</li>
+  <li>To keep the service secure and fix faults.</li>
+</ul>
+<p>We do not sell personal data, and we do not use it for advertising.</p>
+
+<h2>Who else handles it</h2>
+<p>We use these providers to run the service. Each handles data only to provide its service to us:</p>
+<ul>
+  <li><strong>Render</strong>: hosting of the application and its database, in [hosting region].</li>
+  <li><strong>Cloudflare</strong> (R2): storage of images, at public web addresses, so that email programs can show them.</li>
+  <li><strong>Google</strong>: sign-in, and the directory and Gmail settings of the company's own Workspace.</li>
+  <li><strong>Razorpay</strong>: payments.</li>
+  {% if error_reporting %}<li><strong>Sentry</strong>: reports of technical errors, without cookies, form contents or personal details.</li>{% endif %}
+</ul>
+<p>[If any provider handles data outside your country, describe the transfer and its safeguards here.]</p>
+
+<h2>Cookies</h2>
+<p>
+  We set one cookie, when you sign in or submit a form. It keeps you signed in for up
+  to 14 days and protects forms against forged requests. We use no advertising or
+  analytics cookies.
+</p>
+
+<h2>How long we keep it</h2>
+<ul>
+  <li>For as long as the company has an account.</li>
+  <li>Employees who leave the directory are marked as removed and kept until the account is deleted.</li>
+  <li>When the administrator deletes the account (Settings &gt; Delete account), the design, images, employee list, click counts and sign-in details are deleted straight away.</li>
+  <li>Records of payment events are kept for [retention period], as tax and accounting rules require. They contain no names or contact details.</li>
+  <li>[Backups: state how long database backups are kept.]</li>
+</ul>
+
+<h2>Your choices</h2>
+<ul>
+  <li><strong>Administrators</strong> can exclude any employee, switch off click counting, disconnect the domain or delete the account, all from inside FooterPilot, and can remove our access in the Google Admin console at any time.</li>
+  <li><strong>Anyone</strong> can ask what we hold about them and ask for it to be corrected or deleted, by writing to the address above. For employee data we will pass the request to the company concerned.</li>
+  <li>[Add the rights and the supervisory authority that apply under the laws you operate under.]</li>
+</ul>
+
+<h2>Changes</h2>
+<p>If this policy changes in a way that matters, we will say so on this page. [State how customers will be told.]</p>
+{% endblock %}
+
+{% block updated %}Last updated: [date]. {% endblock %}

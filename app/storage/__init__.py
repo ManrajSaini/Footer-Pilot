@@ -25,6 +25,18 @@ class Storage(Protocol):
 
     def url(self, key: str) -> str: ...
 
+    async def delete_prefix(self, prefix: str) -> int:
+        """Remove every file whose key starts with `prefix` (a folder, ending in
+        "/"). Returns how many were removed. Used when an account is deleted."""
+        ...
+
+
+def check_prefix(prefix: str) -> None:
+    """Refuse a prefix that could match more than one organisation's folder."""
+    parts = prefix.split("/")
+    if len(parts) < 3 or parts[-1] != "" or any(part in ("", ".", "..") for part in parts[:-1]):
+        raise ValueError(f"refusing to delete storage prefix: {prefix!r}")
+
 
 def build_storage(settings: Settings) -> Storage:
     if settings.storage_backend == "r2":

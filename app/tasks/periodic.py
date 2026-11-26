@@ -24,6 +24,14 @@ async def sync_all(db: Database) -> int:
     return len(org_ids)
 
 
+@procrastinate_app.periodic(cron="*/5 * * * *")
+@procrastinate_app.task(name="periodic.heartbeat", queue="default")
+async def heartbeat(timestamp: int) -> None:
+    """Every five minutes: a log line that shows the worker is alive and taking jobs.
+    If these stop appearing in the worker's log, nothing else is being processed either."""
+    logger.info("worker heartbeat scheduled_for=%s", timestamp)
+
+
 @procrastinate_app.periodic(cron="0 * * * *")
 @procrastinate_app.task(name="periodic.hourly_sync", queue="default")
 async def hourly_sync(timestamp: int) -> None:

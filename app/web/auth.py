@@ -19,6 +19,7 @@ from app.db import get_session
 from app.models import User
 from app.services import accounts
 from app.services.accounts import GoogleIdentity
+from app.web import ratelimit
 from app.web.deps import APP_HOME_PATH, current_user, start_session
 from app.web.templating import templates
 
@@ -26,6 +27,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 CALLBACK_PATH = "/auth/google/callback"
+SIGN_IN_RATE_LIMIT = 20  # sign-in starts and returns per client IP ...
+SIGN_IN_RATE_WINDOW = 60  # ... per this many seconds
 
 
 def build_google_oauth(settings: Settings) -> Any | None:
@@ -93,7 +96,13 @@ async def sign_in_page(request: Request, user: User | None = Depends(current_use
     return _sign_in_page(request)
 
 
-@router.get("/auth/google/login")
+def limit_sign_in(request: Request) -> None:
+    """Sign-in goes through Google, so there is no password to guess here. The limit
+    stops one address from making this server start sign-ins (and call Google) in bulk."""
+    ratelimit.enforce(request.app.state.sign_in_limiter, request)
+
+
+@router.get("/auth/google/login", dependencies=[Depends(limit_sign_in)])
 async def google_login(request: Request) -> Response:
     client = request.app.state.oauth_google
     if client is None:
@@ -105,7 +114,7 @@ async def google_login(request: Request) -> Response:
     return await client.authorize_redirect(request, redirect_uri, prompt="select_account", hd="*")
 
 
-@router.get(CALLBACK_PATH)
+@router.get(CALLBACK_PATH, dependencies=[Depends(limit_sign_in)])
 async def google_callback(
     request: Request, session: AsyncSession = Depends(get_session)
 ) -> Response:

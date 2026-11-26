@@ -27,7 +27,7 @@ Not part of V1. Do not build any of this until `plan.md` is complete and V1 has 
 - **Per-employee click reports**: the data is already collected (`click_events.employee_id`); only the UI is missing.
 - **Better bot filtering** for click counts, and an optional custom tracking domain per customer.
 - **Image uploads in the public generator**, plus saved signatures behind a free account.
-- **Offboarding options**: remove signatures from all mailboxes on disconnect or for departed employees.
+- **Offboarding for departed employees**: remove the signature when someone leaves the directory. (Removing it from every mailbox at once was built in Phase 8.)
 - **Billing extras**: annual plans, multiple currencies, a merchant-of-record provider for global tax, invoices in-app.
 - **Internal admin panel** for support (view organisations, re-run sync, impersonate).
 - **Localisation** of the app and of signature field labels.
@@ -59,6 +59,23 @@ shows employees how. Two ways other products remove the per-person step:
   window; a scheduled change of seats can only be replaced by another change.
 - **Monthly charges above ₹15,000 on domestic cards** need the customer's approval each
   time (a bank rule). Larger customers may need invoicing or another payment method.
+
+## Follow-ups from hardening (found in Phase 8)
+
+- **Keep old links and images working after an account is deleted.** Today deleting an
+  account removes its stored images and its link records, so the logo, photos and banner
+  stop loading and counted links stop opening in signatures left in mailboxes and in
+  emails already sent. "Remove the signature from everyone" now covers the mailboxes;
+  for emails already sent, the option is to keep the redirect records (they hold only a
+  destination address) and the images for a year after deletion.
+- **Rate limits shared between instances.** They are held in memory by one web process.
+  Running several web instances needs them in the database or a cache.
+- **Telling customers about changes** to the terms, the privacy policy or prices. V1 sends
+  no email and has no in-app notice.
+- **A stricter script policy.** Alpine.js has a build that needs no `'unsafe-eval'`, at the
+  cost of moving the expressions in the templates into script files.
+- **Worker health in `/healthz`**, so the host can alert when the worker stops, instead of
+  someone noticing that the heartbeat lines have stopped.
 
 ## Growth work (non-code or mostly content)
 

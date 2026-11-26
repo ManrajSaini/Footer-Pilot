@@ -23,6 +23,7 @@ TRIGGER_LABELS = {
     DeploymentTrigger.SYNC: "Automatic update",
     DeploymentTrigger.ENFORCE: "Daily re-apply",
     DeploymentTrigger.PLAN_CHANGE: "Plan change",
+    DeploymentTrigger.REMOVE: "Remove from everyone",
 }
 
 
@@ -39,19 +40,25 @@ async def _deployment(
 async def _status_context(
     session: AsyncSession, organization: Organization, deployment: Deployment
 ) -> dict[str, Any]:
-    attention = (
-        []
-        if deployment.in_progress
-        else await deploy_service.employees_needing_attention(session, organization.id)
-    )
+    removing = deployment.trigger == DeploymentTrigger.REMOVE
+    if deployment.in_progress:
+        attention = []
+    elif removing:
+        # After a removal, what matters is who still has the signature.
+        attention = await deploy_service.employees_with_signature(session, organization.id)
+    else:
+        attention = await deploy_service.employees_needing_attention(session, organization.id)
     return {
         "deployment": deployment,
+        "removing": removing,
         "trigger_label": TRIGGER_LABELS.get(deployment.trigger, deployment.trigger),
         "percent": round(100 * deployment.processed / deployment.total)
         if deployment.total
         else 100,
         "attention": attention,
-        "can_retry": any(employee.apply_status == ApplyStatus.FAILED for employee in attention),
+        "can_retry": bool(attention)
+        if removing
+        else any(employee.apply_status == ApplyStatus.FAILED for employee in attention),
     }
 
 

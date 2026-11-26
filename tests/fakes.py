@@ -105,3 +105,9 @@ class MemoryStorage:
     async def put(self, key: str, data: bytes, content_type: str) -> str:
         self.objects[key] = (data, content_type)
         return self.url(key)
+
+    async def delete_prefix(self, prefix: str) -> int:
+        doomed = [key for key in self.objects if key.startswith(prefix)]
+        for key in doomed:
+            del self.objects[key]
+        return len(doomed)

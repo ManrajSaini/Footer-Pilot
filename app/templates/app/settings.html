@@ -3,7 +3,8 @@
 {% block title %}Settings | FooterPilot{% endblock %}
 
 {% block content %}
-<div class="mx-auto max-w-3xl px-4 py-10 sm:px-6">
+<div class="mx-auto max-w-3xl px-4 py-10 sm:px-6"
+     x-data="{ removing: false, disconnecting: false, deleting: {{ 'true' if errors.delete else 'false' }} }">
   <h1 class="text-3xl font-bold tracking-tight">Settings</h1>
 
   {% if saved %}
@@ -18,7 +19,22 @@
 
   <form method="post" action="/app/settings" class="mt-6 rounded-xl border border-slate-200 bg-white p-6">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <h2 class="text-lg font-semibold">Keeping signatures consistent</h2>
+    <h2 class="text-lg font-semibold">Organisation</h2>
+
+    <label for="org-name" class="mt-4 block text-sm font-medium text-slate-900">Name</label>
+    <input id="org-name" type="text" name="name" required maxlength="120" autocomplete="organization"
+           value="{{ name_value }}"
+           {% if errors.name %}aria-invalid="true" aria-describedby="org-name-error"{% endif %}
+           class="mt-1 block w-full max-w-md rounded-lg border px-3 py-2 text-sm {{ 'border-red-400' if errors.name else 'border-slate-300' }}">
+    {% if errors.name %}
+    <p id="org-name-error" class="mt-1 text-sm text-red-700" role="alert">{{ errors.name }}</p>
+    {% endif %}
+    <p class="mt-1 text-sm text-slate-600">
+      Shown on your dashboard. It does not change the company name in the signature,
+      which you set in the designer. Your domain is {{ organization.domain }}.
+    </p>
+
+    <h2 class="mt-8 text-lg font-semibold">Keeping signatures consistent</h2>
 
     <label class="mt-4 flex items-start gap-3">
       <input type="checkbox" name="daily_enforce" value="1" class="mt-1 size-4 rounded border-slate-300 accent-brand-600"
@@ -75,6 +91,197 @@
 
   <div class="mt-6">
     {% include "app/_gmail_tip.html" %}
+  </div>
+
+  <section class="mt-6 rounded-xl border border-red-200 bg-white p-6 text-sm text-slate-600">
+    <h2 class="text-lg font-semibold text-slate-900">Leaving FooterPilot</h2>
+    {% set mailboxes = "%d %s" | format(signed_count, "mailbox" if signed_count == 1 else "mailboxes") %}
+
+    {% if errors.remove %}
+    <p class="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-900" role="alert">
+      {{ errors.remove }}
+      {% if running %}<a href="/app/deployments/{{ running.id }}" class="font-semibold underline">See its progress</a>{% endif %}
+    </p>
+    {% endif %}
+
+    <div class="mt-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+      <div class="min-w-0 flex-1 basis-64">
+        <h3 class="font-medium text-slate-900">Remove the signature from everyone</h3>
+        {% if signed_count %}
+        <p class="mt-1">
+          {{ mailboxes | capitalize }} {{ "has" if signed_count == 1 else "have" }} the FooterPilot signature.
+          This takes it out of Gmail for all of them, so their emails carry no signature.
+        </p>
+        {% elif is_live %}
+        <p class="mt-1">
+          No mailbox has the FooterPilot signature yet, but it is switched on and
+          would be applied. This switches it off.
+        </p>
+        {% else %}
+        <p class="mt-1">No mailbox has the FooterPilot signature.</p>
+        {% endif %}
+        {% if (signed_count or is_live) and not organization.is_connected %}
+        <p class="mt-1 text-amber-800">Reconnect first: FooterPilot needs its access to Google to remove signatures.</p>
+        {% endif %}
+      </div>
+      {% if (signed_count or is_live) and organization.is_connected %}
+      <button type="button" @click="removing = true"
+              class="shrink-0 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+        Remove from everyone
+      </button>
+      {% endif %}
+    </div>
+
+    <div class="mt-6 flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-t border-slate-200 pt-6">
+      <div class="min-w-0 flex-1 basis-64">
+        <h3 class="font-medium text-slate-900">Disconnect {{ organization.domain }}</h3>
+        {% if organization.is_connected %}
+        <p class="mt-1">
+          FooterPilot stops reading your directory and stops changing signatures.
+          Everything here is kept, and you can reconnect whenever you like.
+        </p>
+        {% else %}
+        <p class="mt-1">This domain is disconnected. Nothing is being read or changed.</p>
+        {% endif %}
+      </div>
+      {% if organization.is_connected %}
+      <button type="button" @click="disconnecting = true"
+              class="shrink-0 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+        Disconnect
+      </button>
+      {% else %}
+      <a href="/app/setup" class="shrink-0 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+        Reconnect
+      </a>
+      {% endif %}
+    </div>
+
+    <div class="mt-6 flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-t border-slate-200 pt-6">
+      <div class="min-w-0 flex-1 basis-64">
+        <h3 class="font-medium text-slate-900">Delete this account</h3>
+        <p class="mt-1">
+          Removes your design, images, employee list and click counts for good{% if is_paid %},
+          and cancels your subscription{% endif %}.
+        </p>
+      </div>
+      <button type="button" @click="deleting = true"
+              class="shrink-0 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50">
+        Delete account
+      </button>
+    </div>
+  </section>
+
+  {% if (signed_count or is_live) and organization.is_connected %}
+  <div x-show="removing" x-cloak @keydown.escape.window="removing = false"
+       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+       role="dialog" aria-modal="true" aria-labelledby="remove-title">
+    <form method="post" action="/app/settings/remove-signatures" @click.outside="removing = false"
+          class="max-h-full w-full max-w-md overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h3 id="remove-title" class="text-lg font-semibold">
+        {% if signed_count %}Remove the signature from {{ mailboxes }}?{% else %}Switch the signature off?{% endif %}
+      </h3>
+      <ul class="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-slate-600">
+        {% if signed_count %}
+        <li>The signature in Gmail is emptied for everyone FooterPilot gave one to. Their new emails will have <strong class="text-slate-900">no signature</strong>.</li>
+        <li>A signature someone had before FooterPilot cannot be brought back.</li>
+        {% endif %}
+        <li>FooterPilot stops applying the signature: new hires get nothing, and nothing is re-applied each day.</li>
+        <li>Your design, banner and click counts are kept. "Apply to everyone" on the Signature page puts the signature back.</li>
+        <li>Emails already sent are not changed.</li>
+      </ul>
+      <div class="mt-6 flex justify-end gap-3">
+        <button type="button" @click="removing = false"
+                class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+          Keep the signature
+        </button>
+        <button type="submit" class="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800">
+          {% if signed_count %}Remove from {{ mailboxes }}{% else %}Switch it off{% endif %}
+        </button>
+      </div>
+    </form>
+  </div>
+  {% endif %}
+
+  {% if organization.is_connected %}
+  <div x-show="disconnecting" x-cloak @keydown.escape.window="disconnecting = false"
+       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+       role="dialog" aria-modal="true" aria-labelledby="disconnect-title">
+    <form method="post" action="/app/settings/disconnect" @click.outside="disconnecting = false"
+          class="max-h-full w-full max-w-md overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h3 id="disconnect-title" class="text-lg font-semibold">Disconnect {{ organization.domain }}?</h3>
+      <ul class="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-slate-600">
+        <li>New hires will not get the signature, and changes to names or job titles will not be applied.</li>
+        <li>Signatures already in Gmail stay as they are{% if signed_count %}. To take them out, use "Remove the signature from everyone" first{% endif %}.</li>
+        <li>Your design, banner and click counts are kept, and you can reconnect at any time.</li>
+        {% if is_paid %}
+        <li><strong class="text-slate-900">Your paid plan keeps running and is still charged.</strong>
+          Cancel it on the Billing page if you want to stop paying.</li>
+        {% endif %}
+        <li>To remove FooterPilot's access to Google as well, delete its entry on the
+          domain-wide delegation page of your Google Admin console.</li>
+      </ul>
+      <div class="mt-6 flex justify-end gap-3">
+        <button type="button" @click="disconnecting = false"
+                class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+          Stay connected
+        </button>
+        <button type="submit" class="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800">
+          Disconnect
+        </button>
+      </div>
+    </form>
+  </div>
+  {% endif %}
+
+  <div x-show="deleting" x-cloak @keydown.escape.window="deleting = false"
+       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+       role="dialog" aria-modal="true" aria-labelledby="delete-title">
+    {# The domain is read from a data attribute, never written into a script expression. #}
+    <form method="post" action="/app/settings/delete" @click.outside="deleting = false"
+          x-data="{ typed: '' }" data-domain="{{ organization.domain }}"
+          class="max-h-full w-full max-w-md overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h3 id="delete-title" class="text-lg font-semibold">Delete this account for good?</h3>
+      {% if errors.delete %}
+      <p class="mt-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900" role="alert">{{ errors.delete }}</p>
+      {% endif %}
+      <p class="mt-3 text-sm leading-6 text-slate-600">This cannot be undone.</p>
+      <ul class="mt-2 list-disc space-y-2 pl-5 text-sm leading-6 text-slate-600">
+        <li>Your design, logo, banner, employee list, photos and click counts are deleted.</li>
+        {% if is_paid %}
+        <li><strong class="text-slate-900">Your subscription is cancelled now</strong>, and the paid
+          plan ends with it, including any time left in the month you have paid for.</li>
+        {% endif %}
+        {% if signed_count %}
+        <li><strong class="text-slate-900">{{ mailboxes | capitalize }} still {{ "has" if signed_count == 1 else "have" }} the signature</strong>,
+          and deleting the account does not remove it. Its logo, photos and banner
+          will stop loading and its counted links will stop opening.</li>
+        <li>To avoid that, close this and use "Remove the signature from everyone" first.</li>
+        {% else %}
+        <li>No mailbox has the FooterPilot signature, so nothing is left behind in Gmail.</li>
+        {% endif %}
+        <li>In emails already sent, the logo, photos and banner will stop loading, and
+          links that count clicks will stop opening.</li>
+      </ul>
+      <label for="delete-confirm" class="mt-4 block text-sm font-medium text-slate-900">
+        Type <span class="font-mono">{{ organization.domain }}</span> to confirm
+      </label>
+      <input id="delete-confirm" type="text" name="confirm" x-model="typed" autocomplete="off" autocapitalize="none" spellcheck="false"
+             class="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+      <div class="mt-6 flex justify-end gap-3">
+        <button type="button" @click="deleting = false"
+                class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+          Keep my account
+        </button>
+        <button type="submit"
+                :disabled="typed.trim().toLowerCase() !== $root.dataset.domain.toLowerCase()"
+                class="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50">
+          Delete account
+        </button>
+      </div>
+    </form>
   </div>
 </div>
 {% endblock %}

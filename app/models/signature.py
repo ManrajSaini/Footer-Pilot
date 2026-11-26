@@ -32,7 +32,9 @@ class Signature(Base):
         ForeignKey("organizations.id", ondelete="CASCADE"), unique=True
     )
     draft_design: Mapped[dict[str, Any]] = mapped_column(JSONB)
-    published_design: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # none_as_null: Python None is stored as SQL NULL, not as the JSON value `null`.
+    # Queries test this column with IS NULL to find organisations with nothing live.
+    published_design: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

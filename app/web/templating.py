@@ -1,6 +1,8 @@
 """Jinja environment for pages and HTMX partials (not for signature rendering)."""
 
+import hashlib
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +23,30 @@ def _template_globals(request: Request) -> dict[str, Any]:
     return {
         "csrf_token": lambda: get_csrf_token(request),
         "marketing_base_url": get_settings().marketing_base_url,
+        "support_email": get_settings().support_email,
     }
+
+
+@lru_cache(maxsize=256)
+def _fingerprint(path: Path, modified_ns: int, size: int) -> str:
+    """A short hash of a file's content. The other two arguments only make the cache
+    notice when the file has changed."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+
+
+def static_url(path: str) -> str:
+    """The address of a file under /static, with its content hash as `?v=`.
+
+    A browser keeps stylesheets and scripts for a while without asking again. With
+    the hash in the address, a file that changed has a new address, so nobody is
+    left with an old stylesheet after a deploy (or after rebuilding the CSS).
+    """
+    file = STATIC_DIR / path
+    try:
+        stat = file.stat()
+    except OSError:
+        return f"/static/{path}"  # not built yet: the 404 says so
+    return f"/static/{path}?v={_fingerprint(file, stat.st_mtime_ns, stat.st_size)}"
 
 
 def timeago(value: datetime | None, now: datetime | None = None) -> str:
@@ -42,6 +67,7 @@ def timeago(value: datetime | None, now: datetime | None = None) -> str:
 
 templates = Jinja2Templates(directory=TEMPLATES_DIR, context_processors=[_template_globals])
 templates.env.filters["timeago"] = timeago
+templates.env.globals["static_url"] = static_url
 
 
 def local_date(value: datetime | None) -> Markup:

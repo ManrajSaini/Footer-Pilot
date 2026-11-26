@@ -6,25 +6,38 @@
   {% if deployment.in_progress %}
   <p class="flex items-center gap-2 text-sm font-medium text-slate-700" role="status">
     <span class="size-2.5 animate-pulse rounded-full bg-brand-600"></span>
-    Updating mailboxes: {{ deployment.processed }} of {{ deployment.total }} done
+    {{ "Removing the signature" if removing else "Updating mailboxes" }}: {{ deployment.processed }} of {{ deployment.total }} done
   </p>
   {% elif deployment.status == "completed" %}
   <p class="text-lg font-semibold text-emerald-700">
+    {% if removing and deployment.total == 0 %}
+    Done. No mailbox had the FooterPilot signature.
+    {% elif removing %}
+    Done. The signature was removed from {{ deployment.succeeded }} {{ "mailbox" if deployment.succeeded == 1 else "mailboxes" }}.
+    {% else %}
     Done. {{ deployment.succeeded }} {{ "mailbox has" if deployment.succeeded == 1 else "mailboxes have" }} the signature.
+    {% endif %}
   </p>
+  {% if removing %}
+  <p class="mt-1 text-sm text-slate-600">
+    New emails from these people have no signature now. FooterPilot will not put it
+    back until you choose "Apply to everyone" on the Signature page.
+  </p>
+  {% endif %}
   {% if deployment.skipped %}
   <p class="mt-1 text-sm text-slate-600">{{ deployment.skipped }} skipped; the reason is listed below.</p>
   {% endif %}
   {% elif deployment.status == "completed_with_errors" %}
   <p class="text-lg font-semibold text-amber-700">
     Finished, but {{ deployment.failed }} of {{ deployment.total }}
-    {{ "mailbox" if deployment.failed == 1 else "mailboxes" }} could not be updated.
+    {{ "mailbox" if deployment.failed == 1 else "mailboxes" }}
+    {{ ("still has the signature." if deployment.failed == 1 else "still have the signature.") if removing else "could not be updated." }}
   </p>
   {% else %}
   <p class="text-lg font-semibold text-red-700">This run stopped before it finished.</p>
   <p class="mt-1 text-sm text-slate-600">
-    Either FooterPilot lost access to your domain, or the run took too long. Check the
-    <a href="/app" class="font-semibold underline">dashboard</a>, then apply again.
+    Either FooterPilot was disconnected from your domain, or the run took too long. Check the
+    <a href="/app" class="font-semibold underline">dashboard</a>, then {{ "remove it again from Settings" if removing else "apply again" }}.
   </p>
   {% endif %}
 
@@ -35,7 +48,7 @@
 
   <dl class="mt-4 grid grid-cols-3 gap-4 text-center">
     <div class="rounded-lg border border-slate-200 p-3">
-      <dt class="text-xs font-medium text-slate-500">Updated</dt>
+      <dt class="text-xs font-medium text-slate-500">{{ "Removed" if removing else "Updated" }}</dt>
       <dd class="mt-1 text-xl font-semibold">{{ deployment.succeeded }}</dd>
     </div>
     <div class="rounded-lg border border-slate-200 p-3">
@@ -50,8 +63,13 @@
 
   {% if attention %}
   <div class="mt-6">
+    {% if removing %}
+    <h2 class="text-sm font-semibold text-slate-900">Mailboxes that still have the signature</h2>
+    <p class="mt-1 text-xs text-slate-500">It could not be removed from these. Try again, or the person can delete it in Gmail's settings.</p>
+    {% else %}
     <h2 class="text-sm font-semibold text-slate-900">Mailboxes without the signature</h2>
     <p class="mt-1 text-xs text-slate-500">The latest result for each included person who does not have it.</p>
+    {% endif %}
     <ul class="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 text-sm">
       {% for employee in attention %}
       <li class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3">
@@ -68,9 +86,10 @@
       {% endfor %}
     </ul>
     {% if can_retry %}
-    <button type="button" hx-post="/app/deployments/retry-failed"
+    <button type="button" hx-post="{{ '/app/settings/remove-signatures' if removing else '/app/deployments/retry-failed' }}"
+            hx-disabled-elt="this"
             class="mt-4 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
-      Retry failed
+      {{ "Try again" if removing else "Retry failed" }}
     </button>
     {% endif %}
   </div>
@@ -79,7 +98,11 @@
   {% if not deployment.in_progress %}
   <div class="mt-6 flex flex-wrap gap-4 text-sm font-semibold">
     <a href="/app/employees" class="text-brand-700 underline">See every employee's status</a>
+    {% if removing %}
+    <a href="/app/settings" class="text-slate-600 underline">Back to settings</a>
+    {% else %}
     <a href="/app/designer" class="text-slate-600 underline">Back to the designer</a>
+    {% endif %}
   </div>
   {% endif %}
 </div>

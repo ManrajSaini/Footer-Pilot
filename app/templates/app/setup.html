@@ -36,7 +36,7 @@
   <h1 class="mt-2 text-3xl font-bold tracking-tight">Connect your Google Workspace</h1>
   <p class="mt-3 text-slate-600">
     {% if organization.status == "disconnected" %}
-    FooterPilot has lost access to this domain. Check the steps below and verify again to reconnect.
+    FooterPilot is disconnected from this domain. Check the steps below and verify again to reconnect.
     {% else %}
     Three short steps, done once by a super admin. It usually takes about five minutes.
     {% endif %}
@@ -52,6 +52,7 @@
     <p class="rounded-lg bg-brand-50 px-4 py-3 text-brand-700">
       FooterPilot cannot read, send or delete anyone's email. Neither permission allows it.
       You can remove access at any time from the same Admin console page.
+      <a href="/security" target="_blank" rel="noopener" class="font-semibold underline">Read the details</a>
     </p>
     {% endcall %}
 

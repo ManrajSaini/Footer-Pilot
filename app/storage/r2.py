@@ -5,6 +5,8 @@ import asyncio
 import boto3
 from botocore.config import Config
 
+from app.storage import check_prefix
+
 # Keys contain a content hash, so a stored object never changes and can be cached hard.
 CACHE_CONTROL = "public, max-age=31536000, immutable"
 
@@ -45,3 +47,25 @@ class R2Storage:
             CacheControl=CACHE_CONTROL,
         )
         return self.url(key)
+
+    async def delete_prefix(self, prefix: str) -> int:
+        check_prefix(prefix)
+        return await asyncio.to_thread(self._remove, prefix)
+
+    def _remove(self, prefix: str) -> int:
+        removed = 0
+        pages = self._client.get_paginator("list_objects_v2").paginate(
+            Bucket=self._bucket, Prefix=prefix
+        )
+        for page in pages:  # at most 1,000 keys each, which is also the delete limit
+            keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+            if not keys:
+                continue
+            result = self._client.delete_objects(
+                Bucket=self._bucket, Delete={"Objects": keys, "Quiet": True}
+            )
+            failed = result.get("Errors", [])
+            if failed:
+                raise RuntimeError(f"{len(failed)} stored files could not be removed")
+            removed += len(keys)
+        return removed

@@ -41,6 +41,7 @@ While it runs, the worker also acts on its own schedule (times in UTC):
 - **Every hour** it reads each connected organisation's Google directory. If a signature has been applied to everyone, new hires and people whose details changed get it straight after.
 - **Every day at 03:30** it re-applies the live signature to every included mailbox, for organisations with that setting on (Settings page, on by default).
 - **Every day at 02:00** it confirms each paid subscription with the payment provider, in case a notification from them never arrived (see Plans and billing).
+- **Every five minutes** it logs `worker heartbeat`, which shows it is alive.
 
 With `GOOGLE_MODE=real` these write to real mailboxes without anyone clicking anything. Stop the worker when you do not want that.
 
@@ -185,6 +186,64 @@ Checks in Razorpay test mode:
 | A renewal on its real date, successful and failed | not yet run |
 | The return to free when a cancelled plan's paid month runs out | not yet run (automated tests only) |
 
+## Settings and leaving
+
+The Settings page holds the organisation's name, the daily re-apply switch, the click counting switch, and three ways to leave. Only the admin who connected the domain can reach it. It stays reachable while the domain is disconnected.
+
+- **Remove the signature from everyone** empties the signature in Gmail for every mailbox FooterPilot wrote one to, and switches the signature off so that nothing automatic (the hourly sync, the daily re-apply, a plan change) puts it back. The design stays as a draft, and "Apply to everyone" makes it live again. A progress page follows the run and lists any mailbox that still has the signature, with a "Try again" button. Mailboxes FooterPilot never wrote to are not touched, and a signature someone had before FooterPilot cannot be restored. It needs the connection to Google, and it is refused while another run is writing mailboxes.
+- **Disconnect** stops the hourly directory reading and every signature update, and stops a run that is under way. Nothing is deleted and no mailbox is touched. A paid plan keeps running, so cancel it on the Billing page first if needed. Verifying again in the setup wizard reconnects. Google's own access is removed separately, in the Admin console.
+- **Delete account** asks the admin to type the domain, then:
+  1. cancels every subscription at Razorpay that has not ended, including one that was never paid. If Razorpay cannot be reached, nothing is deleted and the admin is told to try again;
+  2. deletes the organisation and everything that belongs to it (users, employees, design, banner, links, click counts, deployments, subscriptions);
+  3. removes its stored images (the folder `orgs/<organisation id>/`). If that fails the account is still gone, and the folder name is logged as an error so the files can be removed by hand.
+
+Disconnecting and deleting do not touch mailboxes, so the order for a customer who wants the signatures gone is: remove the signature from everyone, then disconnect or delete. If signatures are still in mailboxes when an account is deleted, their logo, photos and banner stop loading and counted links stop opening; the confirmation says how many mailboxes are affected and points to the removal. In emails already sent, images and counted links stop working after a delete whatever was done first. Stored webhook events (`billing_events`) are kept as the record of payments; they hold a subscription's state and no personal details.
+
+## Security
+
+Every response carries these headers (`app/web/security.py`):
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | Scripts only from this app and `*.razorpay.com`; frames and connections likewise; images from this app, `data:` and any HTTPS address; no plugins; the page cannot be framed |
+| `Strict-Transport-Security` | One year, including subdomains. Production only |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `DENY` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` (the click redirect sends `no-referrer`) |
+| `Permissions-Policy` | No geolocation or microphone |
+| `Cache-Control: no-store` | On everything under `/app`, `/auth` and `/dev` |
+
+Two things to know before changing a template:
+
+- **No inline scripts.** The policy blocks `<script>` blocks without `src` and `onclick`-style attributes. Put JavaScript in a file under `app/static/js/`. A test fails if a template breaks this rule.
+- **Why `'unsafe-eval'` and inline styles are allowed.** Alpine.js and HTMX turn the expressions in the templates' own attributes into functions, which needs `'unsafe-eval'`. Signatures are laid out with inline styles, and their preview frames inherit the page's policy.
+
+Other measures:
+
+- The session cookie is `HttpOnly` and `SameSite=Lax`, and `Secure` in production. It holds the user id and the CSRF token, nothing else.
+- Rate limits, per client address and held in memory by the web process:
+
+  | Where | Limit | Over the limit |
+  |---|---|---|
+  | Starting or finishing a Google sign-in | 20 a minute | "Too many requests" page (429) |
+  | Public generator preview | 120 a minute | 429 |
+  | Counted links (`/c/...`) | 120 a minute | Still redirects, but the click is not recorded |
+
+  They are per process, so they would under-count if the web service ran as several instances.
+- Dependencies were checked with `uvx pip-audit` on 2026-11-26: no known vulnerabilities. Run it again before each release:
+
+  ```sh
+  uv export --no-dev --format requirements-txt --no-hashes -o requirements-audit.txt
+  uvx pip-audit -r requirements-audit.txt --disable-pip --no-deps
+  ```
+- Logs carry internal ids only. Signature HTML, tokens and keys are never logged.
+
+## Error reporting and monitoring
+
+- **Sentry** is off unless `SENTRY_DSN` is set. When on, the web process and the worker report unhandled errors and anything logged at ERROR level, such as a failed background job. Reports carry the stack trace and recent log lines only: cookies, headers, query strings, request bodies, local variables and database values are all switched off (`app/observability.py`).
+- **Worker heartbeat.** Every five minutes the worker logs `worker heartbeat`. If those lines stop, no directory sync, signature update or billing check is running.
+- **Health check.** `/healthz` returns 503 when the web process cannot reach the database. It says nothing about the worker.
+
 ## Signing in during development
 
 Open the app at the address in `APP_BASE_URL` (default `http://127.0.0.1:8000`), not `localhost`: the session cookie and Google's redirect are tied to that exact host.
@@ -206,6 +265,7 @@ Open the app at the address in `APP_BASE_URL` (default `http://127.0.0.1:8000`),
 - **Tests** use the `footerpilot_test` database from docker-compose and an in-memory job queue. They never call a real external service. Postgres must be running.
 - **Database host:** use `127.0.0.1`, not `localhost`. On Windows, `localhost` tries IPv6 first and each connection stalls for seconds against Docker's port mapping.
 - **Windows:** always start the app through `python -m app.cli`. It selects an event loop that the Postgres driver supports; plain `uvicorn app.main:create_app` does not.
+- **Static files in templates:** link to them with `static_url('js/name.js')`, not a plain path. It adds the file's content hash to the address, so browsers fetch a changed stylesheet or script at once instead of using an old copy.
 - **CSS:** `app/static/css/app.css` is generated and not committed. The build script downloads the Tailwind standalone CLI into `.tools/`. If that download is blocked and Node is installed, it installs the same Tailwind version from npm instead.
 - **Vendored scripts:** HTMX 2.0.11 and Alpine.js 3.17.5 live in `app/static/vendor/`. To upgrade, replace the files and update the two `<script>` tags in `app/templates/base.html`.
 - **Signature templates:** the email-safe HTML templates are in `app/signatures/templates/`. Tests pin their exact output in `tests/signatures/golden/`; after an intentional change run `UPDATE_GOLDEN=1 uv run pytest tests/signatures/test_render.py` and review the diff.
@@ -227,6 +287,75 @@ docker run -e DATABASE_URL=... footerpilot python -m app.cli worker          # w
 docker run -e DATABASE_URL=... footerpilot python -m app.cli migrate         # migrations
 ```
 
+## Deploying to Render
+
+`render.yaml` describes the whole deployment: a web service and a worker built from the same Dockerfile, and a Postgres database. It has not been applied on Render yet, so treat the first deploy as the test of it. It was written against Render's Blueprint documentation as of 2026-11-26.
+
+Before you start you need: the production domain name, a Cloudflare R2 bucket with a public address, the Google OAuth client and service account, and Razorpay keys (test keys are fine for a first deploy).
+
+1. In the Render dashboard choose **New > Blueprint** and pick this repository. Render reads `render.yaml` and asks for the values marked `sync: false`.
+2. Fill them in. They are the same settings as in `.env.example`; `APP_BASE_URL` is the public address, for example `https://app.example.com`, with no trailing slash. `SENTRY_DSN` is asked for twice (web and worker). Leave optional ones empty.
+3. Add your domain to the web service in Render, and point DNS at it.
+4. In Google Cloud, add `{APP_BASE_URL}/auth/google/callback` to the OAuth client's authorised redirect URIs.
+5. In Razorpay, add a webhook at `{APP_BASE_URL}/webhooks/razorpay` for the `subscription.*` events, with the same secret as `RAZORPAY_WEBHOOK_SECRET`.
+
+What the Blueprint sets up:
+
+- **Migrations** run before each deploy goes live (`preDeployCommand: python -m app.cli migrate`). A failed migration stops the deploy.
+- **The worker** gets its settings from the web service, so each value is entered once.
+- **The database** accepts connections only from the two services.
+- **Region** is `singapore` for all three; they must share a region to use the private network. Change it in `render.yaml` before the first deploy, because Render does not allow changing it later.
+- **Instance sizes** are not set in the file, so Render uses its smallest paid size. Workers and the pre-deploy command are not available on the free tier.
+
+Check these on the first deploy, because they could not be tested from a development machine:
+
+| Check | How |
+|---|---|
+| Migrations ran with the right settings | The deploy log shows the Alembic lines and "job queue schema" |
+| The web service is healthy | `{APP_BASE_URL}/healthz` returns `{"status": "ok"}` |
+| The worker is running | Its log shows `worker heartbeat` every five minutes |
+| HTTPS headers | The response for `/` includes `Strict-Transport-Security` |
+| The app sees each visitor's own address | Open `/auth/google/login` more than 20 times in a minute from one device: that device gets "Too many requests" and another device does not. If everyone is limited together, the app is seeing the proxy's address and the forwarded-header setting in `app/cli.py` needs adjusting |
+| Images | Upload a logo: it loads from the R2 address in a received email |
+| The webhook | After a test payment, Razorpay's webhook page shows a 200 response |
+
+A deploy that changes the database starts the new worker while the migration may still be running. If the worker logs database errors right after such a deploy, restart it.
+
+### Going live with payments
+
+Switch Razorpay from test to live only when everything above works: create the monthly plan again in live mode, then replace `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_PLAN_ID` and the webhook (with its secret) by their live versions. Test-mode subscriptions do not carry over. To sell outside India, ask Razorpay to enable international cards on the account.
+
+## Launch checklist
+
+Run this on the production deployment with the real test domain. The target is under 15 minutes from step 1 to step 6.
+
+| # | Step | Expected |
+|---|---|---|
+| 1 | Open the site and choose "Sign in" | Google sign-in with a Workspace super admin lands on the setup wizard |
+| 2 | Add the client ID and scopes in the Admin console, then "Verify connection" | "Connected", then "N employees found" |
+| 3 | Open Employees | The directory, with photos |
+| 4 | Choose a layout, set colours, upload a logo | The preview follows each change |
+| 5 | "Apply to me only" | Your own Gmail shows the signature, with logo and icons |
+| 6 | "Apply to everyone" | The progress page finishes; every included mailbox has the signature |
+| 7 | Add a banner and activate it | It appears in every signature and in a received email |
+| 8 | Click the banner in a received email, from another device | The destination opens; the click shows on Analytics |
+| 9 | Billing: buy seats with a test card | The plan becomes Paid; the "Powered by" link disappears from signatures; Razorpay shows the webhook delivered |
+| 10 | Add a user in the Google Admin console, then "Sync now" | The new person gets the signature with no further action |
+| 11 | Billing: cancel the paid plan | Cancelled at Razorpay at once; the page says the plan lasts until the paid month ends |
+| 12 | Settings: Disconnect, then reconnect through the wizard | The dashboard explains the disconnected state; reconnecting restores it |
+| 13 | Settings: Remove the signature from everyone | The progress page finishes; a new email in Gmail has no signature; nothing puts it back after the next hourly sync |
+| 14 | Settings: Delete account | "Your account has been deleted"; signing in again starts from the wizard; the R2 folder is gone |
+
+Before inviting customers:
+
+- [ ] `/privacy` and `/terms` reviewed, the parts in [square brackets] filled in, and `draft=True` removed in `app/web/public.py`
+- [ ] `/security` read through once more against what is deployed (hosting provider, image storage)
+- [ ] `SUPPORT_EMAIL`, `PRICE_DISPLAY` and `FREE_PLAN_MAX_EMPLOYEES` set
+- [ ] Google OAuth consent screen published (not in Testing)
+- [ ] Razorpay in live mode, with the webhook registered
+- [ ] `SENTRY_DSN` set, and a test error seen in Sentry
+- [ ] The checks still open from earlier phases done: Outlook and Apple Mail rendering, the banner image in received mail, clicks from other devices, a renewal on its real date
+
 ## Layout
 
 ```
@@ -236,10 +365,12 @@ app/
   config.py      settings from environment variables
   db.py          engine and session dependency
   models/        SQLAlchemy models
-  web/           routers, access rules, CSRF, rate limit, error pages, template setup
+  observability.py  error reporting (Sentry), off unless SENTRY_DSN is set
+  web/           routers, access rules, CSRF, security headers, rate limits, error
+                 pages, template setup
   services/      business logic (sign-in, connecting a domain, directory sync, images,
                  applying signatures, banners, click counting, analytics,
-                 plan rules, billing)
+                 plan rules, billing, disconnecting and deleting an account)
   google/        gateways to Google: interfaces, real and fake implementations
   billing/       gateway to the payment provider: interface, Razorpay and a fake
   storage/       public image storage: local disk or Cloudflare R2
@@ -248,6 +379,7 @@ app/
   templates/     Jinja pages
   static/        CSS, vendored JS
 alembic/         database migrations
+render.yaml      deployment to Render (web, worker, database)
 scripts/         build helpers
 tests/
 ```

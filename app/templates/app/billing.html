@@ -5,7 +5,7 @@
 {% block scripts %}
 {% if not fake_billing %}
 <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-<script src="{{ url_for('static', path='js/billing.js') }}" defer></script>
+<script src="{{ static_url('js/billing.js') }}" defer></script>
 {% endif %}
 {% endblock %}
 

@@ -9,11 +9,11 @@
 
   {% if not organization.is_connected %}
   <div class="mt-6 rounded-xl border border-red-200 bg-red-50 p-5" role="alert">
-    <h2 class="font-semibold text-red-900">FooterPilot has lost access to your Google Workspace</h2>
+    <h2 class="font-semibold text-red-900">FooterPilot is disconnected from your Google Workspace</h2>
     <p class="mt-1 text-sm text-red-900">
       Signatures already in place stay as they are, but new hires and changes are not
-      being applied. This usually means the entry was removed or changed on the Admin
-      console's domain-wide delegation page.
+      being applied. If you did not disconnect it yourself in Settings, the entry was
+      probably removed or changed on the Admin console's domain-wide delegation page.
     </p>
     <a href="/app/setup" class="mt-4 inline-block rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800">
       Reconnect
@@ -79,8 +79,14 @@
       <dd class="mt-1 text-sm text-slate-600">Nothing has been sent to mailboxes</dd>
       {% endif %}
       {% elif deployment.in_progress %}
-      <dd class="mt-2 text-lg font-semibold">In progress</dd>
+      <dd class="mt-2 text-lg font-semibold">{{ "Removing" if deployment.trigger == "remove" else "In progress" }}</dd>
       <dd class="mt-1 text-sm text-slate-600">{{ deployment.processed }} of {{ deployment.total }} mailboxes done</dd>
+      {% elif deployment.trigger == "remove" %}
+      <dd class="mt-2 text-lg font-semibold">Removed from everyone</dd>
+      <dd class="mt-1 text-sm text-slate-600">
+        {{ deployment.succeeded }} {{ "mailbox" if deployment.succeeded == 1 else "mailboxes" }} cleared{% if deployment.failed %}, {{ deployment.failed }} failed{% endif %}
+        · {{ deployment.finished_at | timeago }}
+      </dd>
       {% else %}
       <dd class="mt-2 text-lg font-semibold">
         {{ {"completed": "Completed", "completed_with_errors": "Completed with problems", "failed": "Stopped early"}[deployment.status] }}

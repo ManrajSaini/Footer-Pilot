@@ -16,6 +16,7 @@ class DeploymentTrigger(StrEnum):
     SYNC = "sync"  # new or changed employees after a directory sync
     ENFORCE = "enforce"  # daily re-apply that undoes employees' own edits
     PLAN_CHANGE = "plan_change"  # the plan changed, so the credit link must change
+    REMOVE = "remove"  # the admin took the signature out of every mailbox
 
 
 class DeploymentStatus(StrEnum):
@@ -39,12 +40,15 @@ class Deployment(Base):
     __table_args__ = (
         CheckConstraint(_one_of("trigger", DeploymentTrigger), name="trigger_valid"),
         CheckConstraint(_one_of("status", DeploymentStatus), name="status_valid"),
-        # The database itself guarantees one manual deployment at a time per organisation.
+        # The database itself guarantees that, per organisation, only one run started
+        # by the admin for everyone (applying or removing) is in progress at a time.
         Index(
-            "uq_deployments_one_manual_in_progress",
+            "uq_deployments_one_company_wide_in_progress",
             "org_id",
             unique=True,
-            postgresql_where="trigger = 'manual' AND status IN ('queued', 'running')",
+            postgresql_where=(
+                "trigger IN ('manual', 'remove') AND status IN ('queued', 'running')"
+            ),
         ),
     )
 

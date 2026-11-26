@@ -34,6 +34,20 @@ os.environ.update(
         "FREE_PLAN_MAX_EMPLOYEES": "50",
         "PRICE_DISPLAY": "$1 per user per month",
         "SETUP_CALL_URL": "https://example.com/book-a-call",
+        # Empty, so that nothing from a developer's .env reaches a page under test,
+        # and a test run can never report errors to a real Sentry project or hold
+        # real payment or storage keys.
+        "SUPPORT_EMAIL": "",
+        "SENTRY_DSN": "",
+        "RAZORPAY_KEY_ID": "",
+        "RAZORPAY_KEY_SECRET": "",
+        "RAZORPAY_WEBHOOK_SECRET": "",
+        "RAZORPAY_PLAN_ID": "",
+        "R2_ACCOUNT_ID": "",
+        "R2_ACCESS_KEY_ID": "",
+        "R2_SECRET_ACCESS_KEY": "",
+        "R2_BUCKET": "",
+        "R2_PUBLIC_BASE_URL": "",
     }
 )
 

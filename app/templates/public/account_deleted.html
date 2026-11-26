@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block title %}Account deleted | FooterPilot{% endblock %}
+
+{% block meta %}<meta name="robots" content="noindex">{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-3xl px-4 py-24 sm:px-6">
+  <h1 class="text-3xl font-bold tracking-tight">Your account has been deleted</h1>
+  <p class="mt-4 leading-7 text-slate-600">
+    Everything FooterPilot stored for <strong class="text-slate-900">{{ domain }}</strong> is gone, and you
+    have been signed out. Any subscription was cancelled and will not be charged again.
+  </p>
+  <h2 class="mt-10 text-lg font-semibold">Two things left for you to do</h2>
+  <ul class="mt-3 list-disc space-y-2 pl-5 leading-7 text-slate-600">
+    <li>
+      Remove FooterPilot's access in the Google Admin console: Security &gt; Access and
+      data control &gt; API controls &gt; Domain-wide delegation, then delete the
+      FooterPilot entry.
+    </li>
+    <li>
+      If you did not remove the signature from everyone first, it is still in your
+      employees' Gmail. Each person can delete theirs in Gmail under Settings &gt;
+      See all settings &gt; Signature.
+    </li>
+  </ul>
+  <a href="/" class="mt-10 inline-block rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
+    Back to home
+  </a>
+</section>
+{% endblock %}
