@@ -28,6 +28,11 @@ os.environ.update(
         "GOOGLE_SERVICE_ACCOUNT_JSON": "",
         "GOOGLE_DWD_CLIENT_ID": "123456789012345678901",
         "STORAGE_BACKEND": "local",
+        "BILLING_MODE": "fake",
+        # High enough that the fake directory's dozen people all fit. Tests of the
+        # free plan's limit lower it for themselves.
+        "FREE_PLAN_MAX_EMPLOYEES": "50",
+        "PRICE_DISPLAY": "$1 per user per month",
         "SETUP_CALL_URL": "https://example.com/book-a-call",
     }
 )
@@ -101,8 +106,14 @@ def schema(require_db) -> None:
 
 
 @pytest.fixture
-def job_queue() -> InMemoryConnector:
-    """Replace the Postgres job queue with an in-memory one for the test."""
+def job_queue(monkeypatch) -> InMemoryConnector:
+    """Replace the Postgres job queue with an in-memory one for the test.
+
+    Scheduled jobs are switched off as well. A worker that starts within ten minutes
+    of a scheduled time queues that job itself, so without this a test run just after
+    the hour would find an hourly sync in its queue.
+    """
+    monkeypatch.setattr(procrastinate_app.periodic_registry, "periodic_tasks", {})
     connector = InMemoryConnector()
     with procrastinate_app.replace_connector(connector):
         yield connector
@@ -181,7 +192,12 @@ def run_jobs(app: FastAPI, job_queue: InMemoryConnector):
 
     async def _run() -> None:
         set_context(
-            WorkerContext(db=app.state.db, google=app.state.google, storage=app.state.storage)
+            WorkerContext(
+                db=app.state.db,
+                google=app.state.google,
+                storage=app.state.storage,
+                billing=app.state.billing,
+            )
         )
         await procrastinate_app.run_worker_async(wait=False)
 

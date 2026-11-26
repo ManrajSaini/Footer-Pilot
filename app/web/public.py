@@ -11,7 +11,7 @@ from app.web.templating import templates
 router = APIRouter()
 
 # Paths listed in the sitemap. Add new public, indexable pages here.
-SITEMAP_PATHS = ("/", "/email-signature-generator")
+SITEMAP_PATHS = ("/", "/email-signature-generator", "/pricing")
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -22,7 +22,7 @@ async def home(request: Request) -> HTMLResponse:
 @router.get("/robots.txt", include_in_schema=False)
 async def robots() -> PlainTextResponse:
     base = get_settings().marketing_base_url
-    private = ("/app/", "/auth/", "/dev/", "/generator/")
+    private = ("/app/", "/auth/", "/dev/", "/generator/", "/webhooks/", "/c/")
     lines = [
         "User-agent: *",
         "Allow: /",

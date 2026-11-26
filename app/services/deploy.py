@@ -41,6 +41,7 @@ from app.models import (
 from app.models.deployment import IN_PROGRESS
 from app.services import banners as banner_service
 from app.services import links as link_service
+from app.services import plans
 from app.services import signatures as signature_service
 from app.signatures.render import SignatureTooLongError, render_signature
 from app.signatures.schema import SignatureDesign
@@ -74,15 +75,18 @@ def signature_hash(html: str) -> str:
 # --- Who gets the signature -----------------------------------------------------------
 
 
-def _eligible():
-    """Active and not excluded by the admin. (Plan limits are added with billing.)"""
-    return (Employee.status == EmployeeStatus.ACTIVE, Employee.excluded.is_(False))
+def _eligible(org_id: uuid.UUID):
+    """Active, not excluded by the admin, and covered by the organisation's plan.
+
+    The rules themselves live in `app/services/plans.py`.
+    """
+    return plans.eligible(org_id)
 
 
 async def eligible_employee_ids(
     session: AsyncSession, org_id: uuid.UUID, only: set[uuid.UUID] | None = None
 ) -> list[uuid.UUID]:
-    query = select(Employee.id).where(Employee.org_id == org_id, *_eligible())
+    query = select(Employee.id).where(Employee.org_id == org_id, *_eligible(org_id))
     if only is not None:
         query = query.where(Employee.id.in_(only))
     return list((await session.execute(query.order_by(Employee.email))).scalars())
@@ -90,7 +94,9 @@ async def eligible_employee_ids(
 
 async def count_eligible(session: AsyncSession, org_id: uuid.UUID) -> int:
     result = await session.execute(
-        select(func.count()).select_from(Employee).where(Employee.org_id == org_id, *_eligible())
+        select(func.count())
+        .select_from(Employee)
+        .where(Employee.org_id == org_id, *_eligible(org_id))
     )
     return result.scalar_one()
 
@@ -100,7 +106,11 @@ async def count_failed(session: AsyncSession, org_id: uuid.UUID) -> int:
     result = await session.execute(
         select(func.count())
         .select_from(Employee)
-        .where(Employee.org_id == org_id, *_eligible(), Employee.apply_status == ApplyStatus.FAILED)
+        .where(
+            Employee.org_id == org_id,
+            *_eligible(org_id),
+            Employee.apply_status == ApplyStatus.FAILED,
+        )
     )
     return result.scalar_one()
 
@@ -111,7 +121,7 @@ async def employees_needing_attention(session: AsyncSession, org_id: uuid.UUID) 
         select(Employee)
         .where(
             Employee.org_id == org_id,
-            *_eligible(),
+            *_eligible(org_id),
             Employee.apply_status.in_([ApplyStatus.FAILED, ApplyStatus.SKIPPED]),
         )
         .order_by(Employee.apply_status, func.lower(Employee.full_name))
@@ -235,6 +245,9 @@ async def create_deployment(
     if signature is None or signature.published_design is None:
         raise NothingPublished
     await expire_stale_deployments(session, organization.id)
+    # Who the plan covers may have changed since the last run (a hire, an exclusion,
+    # a plan change): bring the "over the limit" marks up to date first.
+    await plans.refresh_coverage(session, organization)
 
     targets = await eligible_employee_ids(session, organization.id, employee_ids)
     deployment = Deployment(
@@ -479,6 +492,10 @@ class NotInDirectory(Exception):
     """The signed-in admin has no employee record to apply a test signature to."""
 
 
+class OverPlanLimit(Exception):
+    """The admin's own mailbox is not one of those the free plan covers."""
+
+
 async def apply_to_self(
     session: AsyncSession,
     google: GoogleGateways,
@@ -498,6 +515,12 @@ async def apply_to_self(
     ).scalar_one_or_none()
     if employee is None or employee.status == EmployeeStatus.REMOVED:
         raise NotInDirectory
+    if not employee.excluded and employee.is_active:
+        covered = await session.execute(
+            select(Employee.id).where(Employee.id == employee.id, *_eligible(organization.id))
+        )
+        if covered.scalar_one_or_none() is None:
+            raise OverPlanLimit
 
     # So the test mail carries real tracked links, and a click can be tried out.
     await ensure_tracked_links(session, organization, design)

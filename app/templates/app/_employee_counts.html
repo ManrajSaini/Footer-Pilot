@@ -2,7 +2,8 @@
 <p id="employee-counts" class="mt-2 text-sm text-slate-600"
    hx-get="/app/employees/counts" hx-swap="outerHTML"
    hx-trigger="employees-changed from:body, employee-toggled from:body">
-  {{ counts.total }} in your directory · {{ counts.included }} will get the signature
+  {{ counts.total }} in your directory · {{ coverage.covered }} will get the signature
+  {%- if coverage.over %} · {{ coverage.over }} over the plan's limit{% endif %}
   {%- if counts.excluded %} · {{ counts.excluded }} excluded{% endif %}
   {%- if counts.suspended %} · {{ counts.suspended }} suspended{% endif %}
 </p>

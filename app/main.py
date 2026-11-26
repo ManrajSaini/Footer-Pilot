@@ -7,6 +7,7 @@ from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
+from app.billing import build_billing
 from app.config import get_settings
 from app.db import Database
 from app.google import build_gateways
@@ -22,6 +23,7 @@ from app.web import (
     deployments,
     designer,
     dev,
+    dev_billing,
     employees,
     generator,
     health,
@@ -29,6 +31,9 @@ from app.web import (
     public,
     ratelimit,
     tracking,
+)
+from app.web import (
+    billing as billing_pages,
 )
 from app.web import (
     settings as settings_pages,
@@ -81,6 +86,7 @@ def create_app() -> FastAPI:
     )
 
     app.state.google = build_gateways(settings)
+    app.state.billing = build_billing(settings)
     app.state.storage = build_storage(settings)
     if isinstance(app.state.storage, LocalStorage):
         # Local storage has no public address of its own, so the app serves the files.
@@ -100,6 +106,9 @@ def create_app() -> FastAPI:
     app.include_router(analytics.router)
     app.include_router(tracking.router)
     app.include_router(settings_pages.router)
+    app.include_router(billing_pages.router)
+    if settings.billing_mode == "fake":  # refused by Settings when ENV=production
+        app.include_router(dev_billing.router)
     if settings.dev_login:  # refused by Settings when ENV=production
         app.include_router(dev.router)
     return app

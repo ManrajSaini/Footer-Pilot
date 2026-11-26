@@ -20,8 +20,14 @@ from app.google import get_google
 from app.google.base import GoogleGateways
 from app.models import ApplyStatus, Asset, DeploymentTrigger, Organization, Signature, User
 from app.services import deploy as deploy_service
+from app.services import plans
 from app.services import signatures as signature_service
-from app.services.deploy import FAIL_TEMPORARY, DeploymentInProgress, NotInDirectory
+from app.services.deploy import (
+    FAIL_TEMPORARY,
+    DeploymentInProgress,
+    NotInDirectory,
+    OverPlanLimit,
+)
 from app.services.images import MAX_UPLOAD_BYTES, InvalidImageError
 from app.services.signatures import UnknownLogoError, UnknownPreviewError
 from app.signatures.render import (
@@ -230,6 +236,7 @@ async def designer(
         "logo_min": LOGO_MIN_WIDTH,
         "logo_max": LOGO_MAX_WIDTH,
         "eligible_count": await deploy_service.count_eligible(session, organization.id),
+        "coverage": await plans.coverage(session, organization),
         "images_are_public": get_settings().images_are_public,
         "tracking_is_public": get_settings().tracking_is_public,
     }
@@ -366,6 +373,14 @@ async def apply_to_me(
             "error",
             f"{user.email} is not in the employee list yet. Sync your directory first.",
             ("/app/employees", "Go to Employees"),
+        )
+    except OverPlanLimit:
+        return _apply_result(
+            request,
+            "error",
+            "Your own mailbox is over your plan's limit, so the test was not applied. "
+            "Add seats on the Billing page, or exclude someone else.",
+            ("/app/billing", "Go to Billing"),
         )
 
     if outcome.status is None:

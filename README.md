@@ -40,6 +40,7 @@ While it runs, the worker also acts on its own schedule (times in UTC):
 
 - **Every hour** it reads each connected organisation's Google directory. If a signature has been applied to everyone, new hires and people whose details changed get it straight after.
 - **Every day at 03:30** it re-applies the live signature to every included mailbox, for organisations with that setting on (Settings page, on by default).
+- **Every day at 02:00** it confirms each paid subscription with the payment provider, in case a notification from them never arrived (see Plans and billing).
 
 With `GOOGLE_MODE=real` these write to real mailboxes without anyone clicking anything. Stop the worker when you do not want that.
 
@@ -116,6 +117,71 @@ Checks on the real test domain. Those marked as run were done from a development
 
 A click made while writing a message (on the signature in the draft) is counted like any other: it is the same link, and the request does not say where it was clicked.
 
+## Plans and billing
+
+**Free plan.** Covers up to `FREE_PLAN_MAX_EMPLOYEES` included employees (default 5), and signatures carry a "Powered by FooterPilot" link.
+
+**Paid plan.** The admin buys a number of **seats**; one seat covers one employee, and the link is removed. It is a monthly Razorpay subscription for that many seats. Buying, changing and cancelling are on the Billing page; `/pricing` describes the plans (`PRICE_DISPLAY` is the text shown there, and the Billing page shows the per-seat price read from the Razorpay plan).
+
+On either plan, anyone included beyond what the plan covers is "over the plan limit": they are not written to, and the dashboard, the employees page and the designer say so. Who is covered follows a fixed order: people who already have the company signature, then whoever FooterPilot saw first, then by address. Excluding someone gives their place to the next person.
+
+### Changing the number of seats
+
+Razorpay does not let the amount of a running subscription be changed for most payment methods (see below), so a change of seats is a new subscription that takes over at the next renewal:
+
+1. The admin enters the new number and sees the price before anything is created.
+2. They approve a new subscription in the payment window. Its billing starts when the month already paid for ends. As soon as it is approved, FooterPilot cancels the old subscription at Razorpay, so it can never be charged again, and keeps the seats already paid for on its own side until that month ends. Razorpay therefore never holds more than one subscription that could be charged.
+3. **More seats:** the extra seats are charged at approval for a full month each, whatever day of the cycle it is, and are covered as soon as that payment goes through. Adding 100 seats on the 2nd costs 100 seats today; they are never free.
+4. **Fewer seats:** nothing extra is charged. The seats already paid for stay until the renewal, then the lower number applies.
+
+Cancelling the paid plan works the same way: every subscription is cancelled at Razorpay at once (including a change of seats that was waiting for the renewal), and the plan and its seats stay in place until the end of the month paid for.
+
+FooterPilot never uses Razorpay's "cancel at the end of the cycle". Razorpay accepts that request but shows no sign of it afterwards, in its API or its dashboard (the subscription still lists a next charge), so it could not be verified. Time that was paid for is recorded in `subscriptions.paid_through` instead, and the daily check ends the paid plan once it has passed.
+
+### How the plan changes
+
+- The plan and the seats change only when Razorpay reports a subscription's state: in a signed webhook (`POST /webhooks/razorpay`), or in answer to a question this server asks Razorpay. The checkout's success message is verified and then followed by such a question; it never sets anything by itself. Prices are worked out on the server from Razorpay's plan, never taken from the browser.
+- After a payment the Billing page keeps asking Razorpay for up to ten minutes, so a late webhook (or none, on a development machine) does not leave it waiting.
+- Every change of plan or seats rewrites the signatures of the employees now covered. After a downgrade, people over the limit keep the signature they had; it is no longer updated.
+- A failed renewal keeps the paid plan while Razorpay retries, and returns the organisation to free when the retries run out.
+- Once a day (02:00 UTC) the worker confirms each live subscription with Razorpay, which repairs a missed webhook, and returns an organisation to the free plan when the time it paid for has run out.
+- Billing dates are shown in the viewer's own time zone (from the browser), so they match what the payment provider and the bank show.
+- Stored webhook events keep only the subscription part. Card, email and phone details of the payer are dropped.
+
+### Trying it without Razorpay
+
+`BILLING_MODE=fake` needs no account and moves no money. On the Billing page, buying or changing seats shows a simulated checkout, and once paid a panel offers buttons for what Razorpay would report next: the cycle ending, a failed charge, and the retries running out. Each one builds the event Razorpay would send, signs it and passes it through the real webhook handling. Production refuses to start in this mode.
+
+### Using Razorpay
+
+1. In the Razorpay dashboard (start in Test mode), enable Subscriptions and create a **plan**: billing frequency monthly, the amount being the price of one seat. Copy its id (`plan_...`).
+2. Create **API keys** (Account & Settings > API keys) and copy the key id and secret.
+3. Add a **webhook** (Account & Settings > Webhooks): URL `{APP_BASE_URL}/webhooks/razorpay`, a secret of your choosing, and all the `subscription.*` events. Razorpay does not accept `localhost` addresses, so this needs the app on a public address.
+4. Set `BILLING_MODE=real`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_ID` and `PRICE_DISPLAY`, then restart the web process and the worker.
+
+What Razorpay's documentation says, and what its test mode did (2026-11-21 and 2026-11-25):
+
+- **A running subscription's quantity cannot be changed** for UPI, e-mandate or, as test mode showed, a domestic (Indian) card: "Only offers can be updated for subscriptions when payment mode is domestic card". This is why seats are changed with a following subscription.
+- **Future start and upfront amount.** A subscription can be created with a `start_at` in the future and an upfront amount (`addons`). The documentation says the upfront amount is then what is charged at approval, and that with no upfront amount a small authorisation amount is charged and refunded. Test mode accepted such a subscription, and in a real test-mode payment window the upfront amount was what was charged. Razorpay's FAQ calls the separate "Add-ons" feature deprecated, so if upfront amounts stop working, this is the place to look.
+- **Length.** A subscription needs a number of billing cycles. The API reference allows up to 100 years and the integration guide says 10; FooterPilot asks for 120 monthly cycles (10 years), which is inside both.
+- **Currency.** The currency is the Razorpay plan's. International cards work for card subscriptions; UPI is INR only and capped per charge. For domestic cards, a monthly charge above ₹15,000 needs the customer's approval each time.
+- **Webhooks** are delivered at least once, may arrive out of order, and are retried for 24 hours unless answered with a 2xx within 5 seconds. FooterPilot ignores repeats by event id, ignores an event older than the newest one already applied, and never revives a subscription that has ended.
+
+Checks in Razorpay test mode:
+
+| Check | Result |
+|---|---|
+| First purchase through Razorpay Checkout with a test card | Works from a development machine (2026-11-25): the plan switched after the server asked Razorpay, and 4 mailboxes lost the Powered-by link |
+| Gateway calls: create, fetch, cancel now, read the plan's price, refusals turned into messages | Work (2026-11-25) |
+| Creating a subscription with a future start and an upfront amount | Accepted by Razorpay (2026-11-25) |
+| Adding seats through Checkout: the upfront amount is what is charged at approval | Yes (2026-11-25): going from 4 to 5 seats, Razorpay's window asked for ₹99, and the fifth seat was covered once paid |
+| After a seat change the old subscription shows as Cancelled in Razorpay straight away | not yet run with the current code |
+| At the renewal the new subscription is charged, and only that one | not yet run |
+| Choosing fewer seats: only a small refunded amount at approval | not yet run |
+| The webhook reaches the app | not yet run (needs a public address) |
+| Cancelling: the subscription is Cancelled in Razorpay at once, and the paid plan lasts until the paid month ends | not yet run |
+| A renewal charge, successful and failed | not yet run |
+
 ## Signing in during development
 
 Open the app at the address in `APP_BASE_URL` (default `http://127.0.0.1:8000`), not `localhost`: the session cookie and Google's redirect are tied to that exact host.
@@ -145,7 +211,7 @@ Open the app at the address in `APP_BASE_URL` (default `http://127.0.0.1:8000`),
 - **Image storage:** `STORAGE_BACKEND=local` (the default) writes to `var/media` and serves it at `/media`; `STORAGE_BACKEND=r2` uploads to Cloudflare R2 and needs the five `R2_*` settings. Employee photos are re-encoded to 160 px square JPEGs before they are stored.
 - **Networks that inspect TLS:** on a network whose proxy re-signs HTTPS traffic with its own certificate, uploads to R2 fail with `CERTIFICATE_VERIFY_FAILED`. Do not disable verification. Use local storage on that network, or test R2 from another one.
 - **Upgrading Procrastinate:** `migrate` installs its schema only once. When bumping the Procrastinate version, apply the SQL migration scripts listed in its release notes.
-- **Production settings:** with `ENV=production` the app refuses to start if `GOOGLE_MODE=fake`, `DEV_LOGIN=true`, `STORAGE_BACKEND=local` or `SECRET_KEY` is unset.
+- **Production settings:** with `ENV=production` the app refuses to start if `GOOGLE_MODE=fake`, `DEV_LOGIN=true`, `STORAGE_BACKEND=local`, `BILLING_MODE=fake` or `SECRET_KEY` is unset.
 
 ## Docker image
 
@@ -169,8 +235,10 @@ app/
   models/        SQLAlchemy models
   web/           routers, access rules, CSRF, rate limit, error pages, template setup
   services/      business logic (sign-in, connecting a domain, directory sync, images,
-                 applying signatures, banners, click counting, analytics)
+                 applying signatures, banners, click counting, analytics,
+                 plan rules, billing)
   google/        gateways to Google: interfaces, real and fake implementations
+  billing/       gateway to the payment provider: interface, Razorpay and a fake
   storage/       public image storage: local disk or Cloudflare R2
   signatures/    design schema, renderer and email-safe templates
   tasks/         background jobs (Procrastinate)

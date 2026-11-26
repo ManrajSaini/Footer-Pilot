@@ -2,6 +2,7 @@
 
 from app.models.account import Organization, OrgStatus, Plan, SyncStatus, User
 from app.models.base import Base
+from app.models.billing import BillingEvent, Subscription, SubscriptionStatus
 from app.models.deployment import Deployment, DeploymentStatus, DeploymentTrigger
 from app.models.employee import ApplyStatus, Employee, EmployeeStatus
 from app.models.signature import Asset, AssetKind, Signature
@@ -13,6 +14,7 @@ __all__ = [
     "AssetKind",
     "Banner",
     "Base",
+    "BillingEvent",
     "ClickEvent",
     "Deployment",
     "DeploymentStatus",
@@ -24,6 +26,8 @@ __all__ = [
     "Organization",
     "Plan",
     "Signature",
+    "Subscription",
+    "SubscriptionStatus",
     "SyncStatus",
     "TrackedLink",
     "User",

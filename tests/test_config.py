@@ -19,6 +19,11 @@ PRODUCTION_OK = {
     "r2_secret_access_key": "secret",
     "r2_bucket": "bucket",
     "r2_public_base_url": "https://assets.example.com",
+    "billing_mode": "real",
+    "razorpay_key_id": "rzp_live_key",
+    "razorpay_key_secret": "secret",
+    "razorpay_webhook_secret": "hook-secret",
+    "razorpay_plan_id": "plan_monthly",
 }
 
 
@@ -43,6 +48,12 @@ def test_production_accepts_safe_configuration():
         ({"r2_account_id": ""}, "R2_ACCOUNT_ID"),
         ({"r2_secret_access_key": ""}, "R2_SECRET_ACCESS_KEY"),
         ({"r2_public_base_url": ""}, "R2_PUBLIC_BASE_URL"),
+        ({"billing_mode": "fake"}, "BILLING_MODE"),
+        ({"razorpay_key_id": ""}, "RAZORPAY_KEY_ID"),
+        ({"razorpay_key_secret": ""}, "RAZORPAY_KEY_SECRET"),
+        ({"razorpay_webhook_secret": ""}, "RAZORPAY_WEBHOOK_SECRET"),
+        ({"razorpay_plan_id": ""}, "RAZORPAY_PLAN_ID"),
+        ({"free_plan_max_employees": 0}, "FREE_PLAN_MAX_EMPLOYEES"),
     ],
 )
 def test_production_rejects_development_switches(override, expected):
@@ -58,8 +69,15 @@ def test_production_rejects_default_secret_key(monkeypatch):
 
 
 def test_development_allows_fake_mode():
-    settings = make(env="dev", google_mode="fake", dev_login=True, storage_backend="local")
+    settings = make(
+        env="dev", google_mode="fake", dev_login=True, storage_backend="local", billing_mode="fake"
+    )
     assert not settings.is_production
+
+
+def test_real_billing_needs_its_settings_in_development_too():
+    with pytest.raises(ValidationError, match="RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET"):
+        make(billing_mode="real")
 
 
 @pytest.mark.parametrize(

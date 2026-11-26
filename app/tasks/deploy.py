@@ -12,6 +12,7 @@ from app.google.base import RetryableError
 from app.models import Deployment, DeploymentTrigger, Employee, Organization
 from app.services import deploy as deploy_service
 from app.services import employees as employee_service
+from app.services import plans
 from app.services.deploy import MAX_ATTEMPTS, NothingPublished
 from app.tasks import procrastinate_app
 from app.tasks.context import get_context
@@ -68,17 +69,22 @@ async def change_exclusion(
     employee = await employee_service.set_excluded(session, organization.id, employee_id, excluded)
     if employee is None:
         return None
-    if excluded:
-        if employee.applied_hash is not None:
-            await clear_signature_task.configure(lock=f"employee:{employee.id}").defer_async(
-                employee_id=str(employee.id)
-            )
-    elif employee.is_active:
+    if excluded and employee.applied_hash is not None:
+        await clear_signature_task.configure(lock=f"employee:{employee.id}").defer_async(
+            employee_id=str(employee.id)
+        )
+    # On the free plan this can change who is covered: excluding someone frees a place
+    # for the next person, and including someone may put them over the limit.
+    to_apply = await plans.refresh_coverage(session, organization)
+    if not excluded and employee.is_active:
+        to_apply.add(employee.id)
+    if to_apply:
         # With no live signature yet there is nothing to apply: they will get it when
-        # the admin applies to everyone.
+        # the admin applies to everyone. Anyone over the limit is left out by the
+        # deployment itself.
         with contextlib.suppress(NothingPublished):
             await start_deployment(
-                session, organization, DeploymentTrigger.SYNC, employee_ids={employee.id}
+                session, organization, DeploymentTrigger.SYNC, employee_ids=to_apply
             )
     return employee
 
@@ -115,11 +121,13 @@ async def deploy_changes_after_sync(
 ) -> Deployment | None:
     """After a directory sync: update the people whose details changed, if a
     signature is live. New hires get theirs here."""
-    if not changed_ids:
-        return None
     async with db.session() as session:
         organization = await session.get(Organization, org_id)
         if organization is None or not organization.is_connected:
+            return None
+        # Someone leaving can bring a person who was over the free limit within it.
+        changed_ids = changed_ids | await plans.refresh_coverage(session, organization)
+        if not changed_ids:
             return None
         try:
             return await start_deployment(

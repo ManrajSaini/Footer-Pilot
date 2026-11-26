@@ -21,6 +21,10 @@
   </div>
   {% endif %}
 
+  {% if organization.is_connected and coverage.over %}
+  <div class="mt-6">{% include "app/_plan_notice.html" %}</div>
+  {% endif %}
+
   <dl class="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
     <div class="rounded-xl border border-slate-200 bg-white p-6">
       <dt class="text-sm font-medium text-slate-500">Google Workspace</dt>
@@ -44,7 +48,8 @@
       <dt class="text-sm font-medium text-slate-500">Employees</dt>
       <dd class="mt-2 text-lg font-semibold">{{ counts.total }}</dd>
       <dd class="mt-1 text-sm text-slate-600">
-        {{ counts.included }} will get the signature · last synced {{ organization.last_sync_at | timeago }}
+        {{ coverage.covered }} will get the signature{% if coverage.over %}, {{ coverage.over }} over the plan limit{% endif %}
+        · last synced {{ organization.last_sync_at | timeago }}
       </dd>
     </a>
     <a href="/app/designer" class="rounded-xl border border-slate-200 bg-white p-6 hover:border-brand-600">
@@ -89,10 +94,13 @@
       <dd class="mt-1 text-sm font-medium text-amber-700">{{ attention }} {{ "mailbox" if attention == 1 else "mailboxes" }} could not be updated</dd>
       {% endif %}
     {% if deployment %}</a>{% else %}</div>{% endif %}
-    <div class="rounded-xl border border-slate-200 bg-white p-6">
+    <a href="/app/billing" class="rounded-xl border border-slate-200 bg-white p-6 hover:border-brand-600">
       <dt class="text-sm font-medium text-slate-500">Plan</dt>
       <dd class="mt-2 text-lg font-semibold capitalize">{{ organization.plan }}</dd>
-    </div>
+      <dd class="mt-1 text-sm text-slate-600">
+        {{ coverage.covered }} of {{ coverage.limit }} {{ 'seats' if organization.plan == 'paid' else 'places' }} used
+      </dd>
+    </a>
   </dl>
 </div>
 {% endblock %}

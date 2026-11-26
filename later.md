@@ -47,6 +47,17 @@ shows employees how. Two ways other products remove the per-person step:
   out-of-scope list (mail would pass through our systems), and makes us responsible for
   mail delivery. Only worth considering as an opt-in for larger customers.
 
+## Billing follow-ups (found in Phase 7)
+
+- **Signatures over the limit after a downgrade or a reduction in seats**: today they stay as
+  they were and stop being updated. Decide whether to remove them, or to add the Powered-by
+  link once.
+- **Refund or credit when seats are added late in a cycle**: extra seats cost a full month
+  whatever day it is (the owner's decision). Proration is the alternative.
+- **Undo a scheduled cancellation or a scheduled change of seats.**
+- **Monthly charges above ₹15,000 on domestic cards** need the customer's approval each
+  time (a bank rule). Larger customers may need invoicing or another payment method.
+
 ## Growth work (non-code or mostly content)
 
 - Comparison pages against existing signature tools.

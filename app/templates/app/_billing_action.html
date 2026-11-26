@@ -1,0 +1,72 @@
+{# What happens under the plan card after a button is used. Swapped into #billing-action. #}
+{% macro summary(quote) %}
+{% set seats = "%d %s" | format(quote.seats, "seat" if quote.seats == 1 else "seats") %}
+{% if not quote.is_change %}
+<p class="text-sm text-slate-700">
+  <strong class="text-slate-900">{{ seats }} at {{ seat_price }} each: {{ per_cycle }} per month.</strong>
+  The first month, {{ due_today }}, is charged today, and the same amount each month after that.
+</p>
+{% elif quote.extra %}
+<p class="text-sm text-slate-700">
+  <strong class="text-slate-900">From {{ quote.covered_now }} to {{ seats }}.</strong>
+</p>
+<ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700">
+  <li>
+    <strong class="text-slate-900">Today: {{ due_today }}</strong> for the {{ quote.extra }} extra
+    {{ "seat" if quote.extra == 1 else "seats" }}, at {{ seat_price }} each. This is a full month's
+    price however many days are left before your renewal.
+  </li>
+  <li>
+    <strong class="text-slate-900">From {{ quote.starts_at | local_date }}: {{ per_cycle }} per month</strong>
+    for all {{ seats }}.
+  </li>
+  <li>The extra {{ "seat is" if quote.extra == 1 else "seats are" }} covered as soon as the payment goes through.</li>
+</ul>
+{% else %}
+<p class="text-sm text-slate-700">
+  <strong class="text-slate-900">{{ seats }} from {{ quote.starts_at | local_date }}: {{ per_cycle }} per month.</strong>
+  Until then you keep the {{ quote.covered_now }} you have paid for.
+  Nothing extra is charged today; the payment window may show a small amount to confirm
+  your card, which is refunded automatically.
+</p>
+{% endif %}
+{% endmacro %}
+
+{% if state == "error" %}
+<p class="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900" role="alert">{{ message }}</p>
+
+{% elif state == "quote" %}
+<div class="mt-4 rounded-lg border border-slate-200 bg-white p-4" role="status">
+  {{ summary(quote) }}
+  <button type="button" hx-post="/app/billing/subscribe" hx-vals='{"seats": "{{ quote.seats }}"}'
+          hx-target="#billing-action" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this"
+          class="mt-4 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60">
+    Continue to payment
+  </button>
+</div>
+
+{% elif state == "opening" %}
+<p class="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700" role="status" data-checkout-status>
+  Opening the payment window. If it does not appear, allow pop-ups for this site and
+  try again.
+</p>
+
+{% elif state == "fake_checkout" %}
+<div class="mt-4 rounded-lg border border-dashed border-slate-300 bg-white p-4">
+  <p class="text-sm font-semibold text-slate-900">Simulated checkout</p>
+  <p class="mt-1 text-xs text-slate-500">A real payment window would open here. Nothing is charged in test billing mode.</p>
+  <div class="mt-3">{{ summary(quote) }}</div>
+  <button type="button" hx-post="/dev/billing/pay" hx-target="#billing-action" hx-swap="innerHTML" hx-sync="this:drop"
+          class="mt-3 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
+    Simulate a successful payment
+  </button>
+</div>
+
+{% elif state == "activating" %}
+{# Polls until the payment provider has confirmed, then the page reloads. #}
+<p class="mt-4 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900" role="status"
+   hx-get="/app/billing/activation" hx-trigger="every 3s" hx-target="#billing-action" hx-swap="innerHTML">
+  <span class="size-2.5 animate-pulse rounded-full bg-emerald-600"></span>
+  Payment received. Updating your plan; this usually takes a few seconds.
+</p>
+{% endif %}

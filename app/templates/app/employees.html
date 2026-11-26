@@ -18,6 +18,9 @@
     </div>
   </div>
 
+  <div class="mt-4 empty:hidden" hx-get="/app/employees/plan-notice" hx-swap="innerHTML"
+       hx-trigger="employees-changed from:body, employee-toggled from:body">{% include "app/_plan_notice.html" %}</div>
+
   <p class="mt-4 text-sm text-slate-500">
     Details come from your Google directory and are refreshed on each sync. To change a
     name, title, phone number or photo, edit it in Google Admin, then sync.

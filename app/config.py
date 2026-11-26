@@ -44,7 +44,9 @@ class Settings(BaseSettings):
     r2_bucket: str = ""
     r2_public_base_url: str = ""
 
-    # Billing
+    # Billing. Fake mode needs no Razorpay account: payments are simulated from
+    # the billing page.
+    billing_mode: Literal["real", "fake"] = "fake"
     razorpay_key_id: str = ""
     razorpay_key_secret: SecretStr = SecretStr("")
     razorpay_webhook_secret: SecretStr = SecretStr("")
@@ -71,6 +73,8 @@ class Settings(BaseSettings):
                 problems.append("DEV_LOGIN must be false")
             if self.storage_backend == "local":
                 problems.append("STORAGE_BACKEND must be 'r2'")
+            if self.billing_mode == "fake":
+                problems.append("BILLING_MODE must be 'real'")
             if self.secret_key.get_secret_value() == DEV_SECRET_KEY:
                 problems.append("SECRET_KEY must be set")
             if not self.google_sign_in_configured:
@@ -92,6 +96,25 @@ class Settings(BaseSettings):
             ]
             if missing:
                 raise ValueError("GOOGLE_MODE=real requires " + " and ".join(missing))
+
+        if self.billing_mode == "real":
+            missing = [
+                name
+                for name, value in (
+                    ("RAZORPAY_KEY_ID", self.razorpay_key_id),
+                    ("RAZORPAY_KEY_SECRET", self.razorpay_key_secret.get_secret_value()),
+                    (
+                        "RAZORPAY_WEBHOOK_SECRET",
+                        self.razorpay_webhook_secret.get_secret_value(),
+                    ),
+                    ("RAZORPAY_PLAN_ID", self.razorpay_plan_id),
+                )
+                if not value
+            ]
+            if missing:
+                raise ValueError("BILLING_MODE=real requires " + ", ".join(missing))
+        if self.free_plan_max_employees < 1:
+            raise ValueError("FREE_PLAN_MAX_EMPLOYEES must be at least 1")
 
         if self.storage_backend == "r2":
             missing = [

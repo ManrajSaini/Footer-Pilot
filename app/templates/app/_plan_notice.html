@@ -1,0 +1,18 @@
+{# Shown wherever it matters that the plan does not cover everyone. Needs `coverage`. #}
+{% if coverage and coverage.over %}
+<div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
+  {% if coverage.plan == "paid" %}
+  <strong class="font-semibold">You have {{ coverage.limit }} {{ "seat" if coverage.limit == 1 else "seats" }}.</strong>
+  {% else %}
+  <strong class="font-semibold">The free plan covers {{ coverage.limit }} employees.</strong>
+  {% endif %}
+  {{ coverage.over }} more {{ "is" if coverage.over == 1 else "are" }} included but not covered:
+  {{ "that person's signature is" if coverage.over == 1 else "their signatures are" }} not applied or updated.
+  {% if coverage.plan == "paid" %}
+  <a href="/app/billing" class="font-semibold underline">Add seats</a> to cover everyone, or exclude
+  {% else %}
+  <a href="/app/billing" class="font-semibold underline">Upgrade</a> to cover everyone, or exclude
+  {% endif %}
+  people on the <a href="/app/employees" class="font-semibold underline">Employees</a> page.
+</div>
+{% endif %}

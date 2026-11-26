@@ -23,6 +23,7 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 CSRF_EXEMPT_PATHS: frozenset[str] = frozenset(
     {
         "/generator/preview",  # stateless render for the public generator
+        "/webhooks/razorpay",  # called by Razorpay; authenticated by its signature
     }
 )
 

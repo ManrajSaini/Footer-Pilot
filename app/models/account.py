@@ -4,7 +4,17 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, Text, Uuid, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    Uuid,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -51,6 +61,8 @@ class Organization(Base):
         ForeignKey("users.id", use_alter=True, ondelete="SET NULL")
     )
     plan: Mapped[str] = mapped_column(String(20), default=Plan.FREE)
+    # On the paid plan: how many employees the seats paid for cover.
+    paid_seats: Mapped[int | None] = mapped_column(Integer)
     tracking_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     daily_enforce: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

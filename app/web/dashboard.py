@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.models import Organization, User
+from app.services import plans
 from app.services.deploy import count_failed, latest_deployment, latest_test
 from app.services.employees import count_employees
 from app.services.signatures import get_signature
@@ -27,6 +28,7 @@ async def dashboard(
         "user": user,
         "organization": organization,
         "counts": counts,
+        "coverage": await plans.coverage(session, organization),
         "signature": await get_signature(session, organization.id),
         "deployment": await latest_deployment(session, organization.id),
         "test": await latest_test(session, organization.id),

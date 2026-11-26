@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
 
 from app.config import get_settings
 from app.web.csrf import get_csrf_token
@@ -41,3 +42,20 @@ def timeago(value: datetime | None, now: datetime | None = None) -> str:
 
 templates = Jinja2Templates(directory=TEMPLATES_DIR, context_processors=[_template_globals])
 templates.env.filters["timeago"] = timeago
+
+
+def local_date(value: datetime | None) -> Markup:
+    """A date the page shows in the viewer's own time zone (see static/js/localdates.js).
+
+    The text is the UTC date, which stays if the script does not run.
+    """
+    if value is None:
+        return Markup("")
+    moment = value.astimezone(UTC)
+    # `format` escapes its arguments, so the result is safe whatever they hold.
+    return Markup('<time datetime="{}" data-local-date>{}</time>').format(
+        moment.isoformat(), f"{moment:%d %b %Y}"
+    )
+
+
+templates.env.filters["local_date"] = local_date

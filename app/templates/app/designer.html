@@ -180,6 +180,7 @@
         <p class="mt-1 text-sm text-slate-600">
           Try it on your own mailbox first. When it looks right, apply it to everyone.
         </p>
+        {% if coverage.over %}<div class="mt-3">{% include "app/_plan_notice.html" %}</div>{% endif %}
         {% if not images_are_public %}
         <p class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
           This server keeps images on this computer, so logos, photos and social icons

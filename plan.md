@@ -273,7 +273,7 @@ Established in Phase 4:
 Established in Phase 5:
 
 - Deployment lives in `app/services/deploy.py` (logic) and `app/tasks/deploy.py` (jobs). Start one with `start_deployment(session, organization, trigger, ...)`; it creates the row and queues one `apply_signature` job per eligible employee, locked per mailbox so different mailboxes run in parallel.
-- `_eligible()` in `services/deploy.py` is the single definition of who gets the signature (active and not excluded). Phase 7 adds the plan limit there and nowhere else.
+- `_eligible()` in `services/deploy.py` is the single definition of who gets the signature (active, not excluded, and covered by the plan). Since Phase 7 the rule itself lives in `services/plans.py`.
 - Results are recorded through `_record`, which updates the employee and the deployment counters in one transaction and closes the deployment when the last mailbox reports. A mailbox that already has the right signature counts as succeeded without a call to Google. Skips (no mailbox) are not errors: only failures make a run `completed_with_errors`.
 - Gmail write errors are mapped in `translate_write_error`: `RetryableError` (retried by the queue, 5 tries, waits of 3, 9, 27, 81 s), `SkipError`, `PermanentError`, and `NotAuthorizedError`, which disconnects the organisation and stops the deployment.
 - The designer's apply endpoints go through `_save_form` first, so what is applied is exactly what is on screen. "Apply to me only" runs in the request (no queue) and publishes nothing. "Apply to everyone" publishes, then starts a forced manual deployment, so it also overwrites signatures employees edited themselves.
@@ -297,6 +297,21 @@ Established in Phase 6:
 - Charts are plain HTML and CSS (`app/templates/app/analytics.html`): one colour, bars at most 24 px wide with a 2 px gap, hairline grid, a hover and keyboard-focus tooltip per day, and a table of the same numbers. The numbers come from `app/services/analytics.py`; days are UTC days.
 - `HttpUrl` in `app/signatures/schema.py` now reports an empty value as "Enter a web address", and every web address needs a host with a dot (a single word such as `https://hello` is refused).
 - A banner needs a description (alt text) to be activated: an image that is blocked or fails to load, with no description, shows nothing at all.
+
+Established in Phase 7:
+
+- `app/services/plans.py` is the single source of truth for plan rules: which subscription states are paid (`PAID_STATUSES`), how many employees a plan covers (`seat_limit`: the free limit, or `organizations.paid_seats`), who is covered (`covered_ids`, with the limit read from the organisation's row inside the query) and `refresh_coverage`, which sets and clears the `over_limit` mark and returns the people who have just come within the limit. `_eligible` in `services/deploy.py` delegates to it.
+- Cover follows a fixed order (has our signature, then `employees.created_at`, then address), so it does not move between runs. Nothing is blocked wholesale: every kind of deployment simply covers the people the plan covers.
+- The paid plan is seat based. A subscription row is for a fixed quantity. Changing the seats creates a following subscription (`starts_at` = the running one's `current_end`, plus an upfront amount of a full cycle for any extra seats); when it is approved, `_retire_others` cancels the running one at Razorpay immediately, sets its `paid_through` to the end of the cycle already paid for and lifts its `covered_quantity`, so seats paid for part-way through a cycle last until that cycle ends. Razorpay never holds more than one chargeable subscription per organisation.
+- Subscriptions are only ever cancelled at Razorpay immediately, never with `cancel_at_cycle_end`: Razorpay accepts that flag but neither its API nor its dashboard shows it afterwards, so it cannot be verified. Time already paid for is kept in `subscriptions.paid_through`; a row counts towards the paid plan while it is live at Razorpay or its `paid_through` is in the future (`_counts`), and the daily check lets it run out.
+- `organizations.plan` and `paid_seats` are only ever set in `billing_service._derive`, from the organisation's subscription rows, and those rows only change in `_apply`, from a state reported by Razorpay (webhook or API). After a change, `app/tasks/billing.py::apply_plan_change` refreshes coverage and starts a `plan_change` deployment.
+- Prices come from `gateway.plan_price()` and are computed on the server (`billing_service.quote`). The browser only ever sends a number of seats.
+- The payment provider sits behind `app/billing/base.py` (`BillingGateway`), with `real.py` (Razorpay SDK, run in a thread, errors mapped to `BillingRefused` and `BillingUnavailable`) and `fake.py`. `BILLING_MODE=fake` is the development default and is refused in production.
+- The webhook (`/webhooks/razorpay`, CSRF-exempt, authenticated by signature over the raw body) stores the event and applies it in one transaction. A repeat (same `x-razorpay-event-id`, or same body when the header is missing) is answered 200 and skipped. Events older than `subscriptions.last_event_at` are ignored, and an ended subscription is never revived. The stored payload keeps the subscription entity only.
+- The daily `periodic.daily_billing` job (02:00 UTC) re-reads each live subscription from Razorpay, which repairs a missed webhook and repeats a retirement that failed, and ends the paid plan when `paid_through` has passed.
+- Dates a customer compares with their bank or Razorpay go through the `local_date` filter: a `<time>` element that `static/js/localdates.js` rewrites in the viewer's time zone.
+- The `job_queue` test fixture empties Procrastinate's periodic registry. A worker that starts within ten minutes of a scheduled time queues that job itself, which made tests fail just after each hour.
+- Tests set `FREE_PLAN_MAX_EMPLOYEES=50` so the fake directory fits; tests of the limit lower it with `monkeypatch.setattr(get_settings(), "free_plan_max_employees", 5)`. `app.state.billing` is the fake gateway, which records what each subscription was created with and every cancellation, and can be told to fail.
 
 ## 8. Phase 0: Foundations
 
@@ -485,6 +500,18 @@ Done when:
 - Activating a banner puts it in every signature, clicking it in a received mail lands on the target, and the click appears on the analytics page.
 
 ## 15. Phase 7: Plans and billing (Razorpay)
+
+**Status: built (2026-11-25).** Verified in a browser in fake billing mode on a scratch database: the free limit and its notices, buying seats, adding seats (upfront charge, covered at once), choosing fewer seats (from the renewal), the renewal itself, a failed charge, cancelling and the return to free. Against Razorpay test mode the owner bought a first subscription through Checkout from the development machine, and the gateway calls were exercised directly (results in `README.md`). Still to run there: a seat change through Checkout, a renewal, a cancellation at cycle end, and the webhook, which needs the app on a public address.
+
+Answers to the open points below, from Razorpay's documentation and test mode: quantity updates are refused for UPI, e-mandate and domestic-card subscriptions, so the planned seat sync is not possible; `total_count` is required, with a stated maximum length of 100 years in the API reference and 10 years in the integration guide, so 120 monthly cycles are used; the currency is the Razorpay plan's, international cards work for card subscriptions, and UPI is INR only.
+
+Deviations from the task list:
+- **Seats instead of automatic seat sync** (decided with the owner on 2026-11-25). The paid plan covers the number of seats bought, not every employee. More seats are bought with a following subscription that starts at the renewal, with the extra seats charged for a full month at approval. There is no daily seat sync (task 6) and the billed quantity never follows the directory by itself.
+- Besides webhooks, the plan can change from an answer this server fetches from Razorpay's API (after a verified checkout, while the Billing page waits, in the daily check, and from a button). It is the same authoritative state, and it means a late or lost webhook does not strand a paying customer.
+- Over a plan's limit, deployments are not blocked outright. The employees the plan covers are still written and kept up to date; the rest are marked `over_limit`.
+- After a downgrade, or when seats are reduced, employees over the limit keep the signature they had, without updates. Nothing is removed from their mailboxes.
+- `paused` counts as free. `billing_events.payload` keeps only the subscription entity.
+- Fake billing mode (`BILLING_MODE`, `app/billing/fake.py`, `app/web/dev_billing.py`) was added so the whole flow can be exercised without a Razorpay account.
 
 **Goal:** a free tier with a Powered-by link and a paid per-user plan with self-serve checkout (idea.md 5.10).
 

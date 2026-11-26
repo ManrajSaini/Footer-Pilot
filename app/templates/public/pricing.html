@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+
+{% block title %}Pricing | FooterPilot{% endblock %}
+
+{% block meta %}
+<link rel="canonical" href="{{ marketing_base_url }}/pricing">
+<meta name="description" content="FooterPilot is free for teams of up to {{ free_limit }}. Larger teams pay per employee, per month, and can cancel at any time.">
+{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-4xl px-4 py-16 sm:px-6 sm:py-20">
+  <h1 class="text-4xl font-bold tracking-tight">Pricing</h1>
+  <p class="mt-4 max-w-2xl text-lg leading-8 text-slate-600">
+    Free for small teams. Larger teams buy a seat for each employee who gets the
+    company signature, month by month.
+  </p>
+
+  <div class="mt-10 grid gap-6 sm:grid-cols-2">
+    <div class="flex flex-col rounded-xl border border-slate-200 bg-white p-6">
+      <h2 class="text-lg font-semibold">Free</h2>
+      <p class="mt-2 text-2xl font-semibold tracking-tight">No charge</p>
+      <p class="mt-1 text-sm text-slate-600">For teams of up to {{ free_limit }}.</p>
+      <ul class="mt-6 flex-1 list-disc space-y-2 pl-5 text-sm leading-6 text-slate-700">
+        <li>The company signature for up to {{ free_limit }} employees</li>
+        <li>Automatic updates from your Google directory</li>
+        <li>Banner and click counts</li>
+        <li>Signatures carry a small "Powered by FooterPilot" link</li>
+      </ul>
+      <a href="/signup" class="mt-8 rounded-lg border border-slate-300 bg-white px-4 py-2 text-center text-sm font-semibold text-slate-700 hover:bg-slate-50">
+        Start free
+      </a>
+    </div>
+
+    <div class="flex flex-col rounded-xl border-2 border-brand-600 bg-white p-6">
+      <h2 class="text-lg font-semibold">Paid</h2>
+      <p class="mt-2 text-2xl font-semibold tracking-tight">{{ price_display or "Per seat, per month" }}</p>
+      <p class="mt-1 text-sm text-slate-600">For teams of any size.</p>
+      <ul class="mt-6 flex-1 list-disc space-y-2 pl-5 text-sm leading-6 text-slate-700">
+        <li>Everything in Free, for as many employees as you buy seats</li>
+        <li>No "Powered by FooterPilot" link</li>
+        <li>You choose the number of seats and can add more whenever you hire</li>
+        <li>Cancel at any time and keep the plan until the month you paid for ends</li>
+      </ul>
+      <a href="/signup" class="mt-8 rounded-lg bg-brand-600 px-4 py-2 text-center text-sm font-semibold text-white hover:bg-brand-700">
+        Start free, upgrade when you need to
+      </a>
+    </div>
+  </div>
+
+  <dl class="mt-12 space-y-6 text-sm leading-6">
+    <div>
+      <dt class="font-semibold text-slate-900">Who needs a seat?</dt>
+      <dd class="mt-1 text-slate-600">
+        Everyone active in your Google directory whom you have not excluded. Suspended
+        accounts and people you exclude need no seat.
+      </dd>
+    </div>
+    <div>
+      <dt class="font-semibold text-slate-900">What happens when we hire someone?</dt>
+      <dd class="mt-1 text-slate-600">
+        If you have a free seat, they get their signature at the next directory sync.
+        If not, add a seat on the Billing page: you pay one month for it then, it is
+        covered straight away, and your monthly amount changes from the next renewal.
+      </dd>
+    </div>
+    <div>
+      <dt class="font-semibold text-slate-900">What if we go over {{ free_limit }} on the free plan?</dt>
+      <dd class="mt-1 text-slate-600">
+        The first {{ free_limit }} keep their signature. Anyone beyond that does not get
+        one until you upgrade or exclude someone else.
+      </dd>
+    </div>
+    <div>
+      <dt class="font-semibold text-slate-900">How do we pay?</dt>
+      <dd class="mt-1 text-slate-600">
+        From the Billing page, through Razorpay. Receipts are emailed to the address
+        used at checkout.
+      </dd>
+    </div>
+  </dl>
+</section>
+{% endblock %}

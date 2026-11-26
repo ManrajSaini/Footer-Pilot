@@ -6,6 +6,7 @@ from app.db import Database
 from app.models import Organization
 from app.services.deploy import organizations_to_sync
 from app.tasks import procrastinate_app
+from app.tasks.billing import reconcile_all
 from app.tasks.context import get_context
 from app.tasks.deploy import enforce_all
 from app.tasks.sync import request_sync
@@ -36,3 +37,13 @@ async def hourly_sync(timestamp: int) -> None:
 async def daily_enforce(timestamp: int) -> None:
     """Once a day: overwrite signatures that employees changed themselves."""
     await enforce_all(get_context().db)
+
+
+@procrastinate_app.periodic(cron="0 2 * * *")
+@procrastinate_app.task(name="periodic.daily_billing", queue="default")
+async def daily_billing(timestamp: int) -> None:
+    """Once a day: confirm each subscription's state with Razorpay, in case a
+    webhook never arrived."""
+    context = get_context()
+    if context.billing is not None:
+        await reconcile_all(context.db, context.billing)

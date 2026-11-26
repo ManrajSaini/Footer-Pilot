@@ -1,0 +1,251 @@
+{% extends "app/_layout.html" %}
+
+{% block title %}Billing | FooterPilot{% endblock %}
+
+{% block scripts %}
+{% if not fake_billing %}
+<script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
+<script src="{{ url_for('static', path='js/billing.js') }}" defer></script>
+{% endif %}
+{% endblock %}
+
+{% set current = view.current %}
+{% set upcoming = view.upcoming %}
+{% set ends = (current.current_end | local_date) if current and current.current_end else None %}
+{% set input_class = "block w-28 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100" %}
+
+{% macro seats_form(label, value, button) %}
+<form hx-post="/app/billing/quote" hx-target="#billing-action" hx-swap="innerHTML" hx-sync="this:replace"
+      class="mt-4 flex flex-wrap items-end gap-3">
+  <label class="block">
+    <span class="text-sm font-medium text-slate-700">{{ label }}</span>
+    <input type="number" name="seats" value="{{ value }}" min="1" max="{{ max_seats }}" step="1" required
+           inputmode="numeric" class="mt-1 {{ input_class }}">
+  </label>
+  <button type="submit" class="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
+    {{ button }}
+  </button>
+</form>
+{% endmacro %}
+
+{% block content %}
+<div class="mx-auto max-w-3xl px-4 py-10 sm:px-6" x-data="{ cancelling: false }">
+  <h1 class="text-3xl font-bold tracking-tight">Billing</h1>
+
+  {% if fake_billing %}
+  <p class="mt-6 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+    This server is in test billing mode. No payment provider is contacted and no money
+    moves; the buttons marked "simulate" stand in for what the provider would report.
+  </p>
+  {% endif %}
+
+  <section class="mt-6 rounded-xl border border-slate-200 bg-white p-6">
+    <h2 class="text-sm font-medium text-slate-500">Your plan</h2>
+
+    {% if is_paid %}
+    <p class="mt-1 text-2xl font-semibold">Paid</p>
+    <p class="mt-1 text-sm text-slate-600">
+      The company signature for as many employees as you have seats, without the
+      "Powered by FooterPilot" link.
+    </p>
+
+    <dl class="mt-5 divide-y divide-slate-200 border-y border-slate-200 text-sm">
+      <div class="flex justify-between gap-4 py-3">
+        <dt class="text-slate-500">Status</dt>
+        <dd class="text-right font-medium text-slate-900">
+          {% if view.cancelled_by_admin %}Cancelled, paid until {{ ends }}
+          {% elif upcoming %}Active
+          {% else %}{{ current.status | subscription_status }}{% endif %}
+        </dd>
+      </div>
+      <div class="flex justify-between gap-4 py-3">
+        <dt class="text-slate-500">Seats</dt>
+        <dd class="text-right font-medium text-slate-900">
+          {{ coverage.limit }}
+          <span class="block font-normal text-slate-600">{{ coverage.covered }} in use by included employees</span>
+        </dd>
+      </div>
+      <div class="flex justify-between gap-4 py-3">
+        <dt class="text-slate-500">Billed each month</dt>
+        <dd class="text-right font-medium text-slate-900">
+          {{ current.quantity }} {{ "seat" if current.quantity == 1 else "seats" }}{% if seat_price %} at {{ seat_price }} each{% endif %}
+          {% if upcoming and ends %}
+          <span class="block font-normal text-slate-600">{{ upcoming.quantity }} {{ "seat" if upcoming.quantity == 1 else "seats" }} from {{ ends }}</span>
+          {% endif %}
+        </dd>
+      </div>
+      {% if ends %}
+      <div class="flex justify-between gap-4 py-3">
+        <dt class="text-slate-500">{{ "Paid plan ends" if view.cancelled_by_admin else "Next charge" }}</dt>
+        <dd class="text-right font-medium text-slate-900">{{ ends }}</dd>
+      </div>
+      {% endif %}
+    </dl>
+
+    {% if coverage.over %}
+    <p class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
+      {{ coverage.over }} more {{ "employee is" if coverage.over == 1 else "employees are" }} included than you
+      have seats for, so {{ "that person's signature is" if coverage.over == 1 else "their signatures are" }} not
+      applied or updated. Add seats below, or exclude people on the
+      <a href="/app/employees" class="font-semibold underline">Employees</a> page.
+    </p>
+    {% endif %}
+    {% if current.status == "pending" %}
+    <p class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="alert">
+      The last charge failed and is being retried. Update your payment method using the
+      link in the payment provider's email. If the retries run out, your organisation
+      returns to the free plan.
+    </p>
+    {% endif %}
+
+    {% if view.cancelled_by_admin %}
+    <p class="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+      You cancelled the paid plan. It stays in place{% if ends %} until {{ ends }}{% endif %};
+      after that the free plan applies: the "Powered by FooterPilot" link returns and up
+      to {{ free_limit }} employees are covered. To carry on instead, choose your seats below.
+    </p>
+    {% elif upcoming %}
+    <p class="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+      Your change is in place: from {{ ends }} you are billed for
+      <strong class="text-slate-900">{{ upcoming.quantity }} {{ "seat" if upcoming.quantity == 1 else "seats" }}</strong>.
+      Until then you keep the {{ coverage.limit }} you have paid for.
+    </p>
+    {% endif %}
+
+    <h3 class="mt-6 text-sm font-semibold text-slate-900">Change the number of seats</h3>
+    <p class="mt-1 text-sm text-slate-600">
+      One seat covers one employee. Extra seats are charged for a full month when you
+      add them and are covered straight away; fewer seats apply from your next renewal.
+      You have {{ coverage.included }} included {{ "employee" if coverage.included == 1 else "employees" }} now.
+    </p>
+    {{ seats_form("Seats", [suggested_seats, 1] | max, "Review change") }}
+
+    {% else %}
+    <p class="mt-1 text-2xl font-semibold">Free</p>
+    <p class="mt-1 text-sm text-slate-600">
+      Covers up to {{ free_limit }} employees. Signatures include a small "Powered by
+      FooterPilot" link.
+    </p>
+    <p class="mt-3 text-sm text-slate-700">
+      <strong class="text-slate-900">{{ coverage.covered }} of {{ free_limit }}</strong> places used.
+      {% if coverage.over %}
+      <span class="font-medium text-amber-700">
+        {{ coverage.over }} more {{ "employee is" if coverage.over == 1 else "employees are" }}
+        included but not covered: {{ "their signatures are" if coverage.over != 1 else "that person's signature is" }} not applied or updated.
+      </span>
+      {% endif %}
+    </p>
+
+    {% if view.latest and view.latest.status == "halted" %}
+    <p class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="alert">
+      Your paid plan stopped because the payment failed several times. Upgrading starts
+      a new subscription.
+    </p>
+    {% endif %}
+
+    <div class="mt-6 rounded-lg border border-brand-100 bg-brand-50 p-5">
+      <h3 class="font-semibold text-slate-900">Paid plan</h3>
+      <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700">
+        <li>You choose the number of seats. One seat covers one employee.</li>
+        <li>The "Powered by FooterPilot" link is removed from every signature.</li>
+        <li>Billed each month. Add seats when you hire; cancel whenever you like.</li>
+      </ul>
+      <p class="mt-3 text-sm text-slate-700">
+        {% if seat_price %}<strong class="text-slate-900">{{ seat_price }} per seat per month.</strong>
+        {% elif price_display %}<strong class="text-slate-900">{{ price_display }}.</strong>{% endif %}
+        You have <strong class="text-slate-900">{{ coverage.included }} included
+        {{ "employee" if coverage.included == 1 else "employees" }}</strong> now: everyone active in
+        your directory who is not excluded.
+      </p>
+      {{ seats_form("Seats", suggested_seats, "See the price") }}
+    </div>
+    {% endif %}
+
+    <div id="billing-action" aria-live="polite">{% include "app/_billing_action.html" %}</div>
+
+    {% if checked %}
+    <p class="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700" role="status">
+      Checked with the payment provider just now.
+      {% if upcoming %}
+      {# After a change of seats the old subscription is cancelled there on purpose;
+         the one that matters is the new one, approved and waiting for the renewal. #}
+      Your new subscription for <strong class="text-slate-900">{{ upcoming.quantity }}
+      {{ "seat" if upcoming.quantity == 1 else "seats" }}</strong> is approved and starts on {{ ends }}.
+      {% elif view.cancelled_by_admin %}
+      Your subscription is cancelled there, and your paid plan lasts until {{ ends }}.
+      {% else %}
+      It reports your subscription as:
+      <strong class="text-slate-900">{{ (current or view.latest).status | subscription_status | lower }}</strong>.
+      {% if not is_paid and view.latest.status == "created" %}No payment has been made on it yet.{% endif %}
+      {% endif %}
+    </p>
+    {% endif %}
+    {% if view.latest and not fake_billing %}
+    <button type="button" hx-post="/app/billing/refresh" hx-target="#billing-action" hx-swap="innerHTML" hx-sync="this:drop"
+            hx-disabled-elt="this"
+            class="mt-4 block text-xs font-semibold text-slate-600 underline hover:text-slate-900 disabled:opacity-60">
+      {{ "Refresh these details from the payment provider" if is_paid else "Paid but not showing? Check with the payment provider" }}
+    </button>
+    {% endif %}
+
+    {% if is_paid and not view.cancelled_by_admin %}
+    <div class="mt-6 border-t border-slate-200 pt-5">
+      <button type="button" @click="cancelling = true"
+              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+        Cancel paid plan
+      </button>
+      <p class="mt-2 text-xs text-slate-500">
+        The payment provider emails each receipt to the address used at checkout.
+      </p>
+    </div>
+    {% endif %}
+  </section>
+
+  {% if fake_billing and is_paid %}
+  <section class="mt-6 rounded-xl border border-dashed border-slate-300 bg-white p-6">
+    <h2 class="text-sm font-semibold text-slate-900">Simulate what the payment provider reports</h2>
+    <p class="mt-1 text-xs text-slate-500">Test billing mode only. Each button plays one event through the real handling code.</p>
+    <div class="mt-4 flex flex-wrap gap-3">
+      {% for value, label in [("cycle_ended", "The billing cycle ends"), ("charge_failed", "A renewal charge fails"), ("retries_exhausted", "The retries run out")] %}
+      <button type="button" hx-post="/dev/billing/simulate" hx-vals='{"event": "{{ value }}"}'
+              hx-target="#billing-action" hx-swap="innerHTML" hx-sync="this:drop"
+              class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">
+        Simulate: {{ label | lower }}
+      </button>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if is_paid and not view.cancelled_by_admin %}
+  <div x-show="cancelling" x-cloak @keydown.escape.window="cancelling = false"
+       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+       role="dialog" aria-modal="true" aria-labelledby="cancel-title">
+    <div class="w-full max-w-md rounded-xl bg-white p-6 shadow-xl" @click.outside="cancelling = false">
+      <h3 id="cancel-title" class="text-lg font-semibold">Cancel the paid plan?</h3>
+      <p class="mt-2 text-sm leading-6 text-slate-600">
+        {% if ends and (current.status == "active" or current.paid_through) %}
+        You keep the paid plan and your seats until <strong class="text-slate-900">{{ ends }}</strong>, the end of the month you have paid for.
+        {% else %}
+        The paid plan ends straight away.
+        {% endif %}
+        {% if upcoming %}The change of seats waiting for your next renewal is cancelled too.{% endif %}
+        After that the "Powered by FooterPilot" link returns to every signature and only
+        {{ free_limit }} employees are covered. You can subscribe again later.
+      </p>
+      <div class="mt-6 flex justify-end gap-3">
+        <button type="button" @click="cancelling = false"
+                class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+          Keep the paid plan
+        </button>
+        <button type="button" @click="cancelling = false"
+                hx-post="/app/billing/cancel" hx-target="#billing-action" hx-swap="innerHTML" hx-sync="this:drop"
+                class="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800">
+          Cancel paid plan
+        </button>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
