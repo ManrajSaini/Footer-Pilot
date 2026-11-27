@@ -18,9 +18,11 @@ from app.models import (
     Banner,
     Base,
     BillingEvent,
+    CheckoutAttempt,
     Deployment,
     Organization,
     OrgStatus,
+    PendingFileRemoval,
     Plan,
     Subscription,
     TrackedLink,
@@ -33,6 +35,7 @@ from app.services.sync import sync_org
 from app.storage import check_prefix
 from app.storage.local import LocalStorage
 from app.storage.r2 import R2Storage
+from app.tasks.offboarding import REPORT_AFTER_FAILURES, sweep_files
 from tests.fakes import ScriptedGmail
 from tests.helpers import HTMX, form, sign_in
 
@@ -163,8 +166,14 @@ async def test_disconnect_stops_reading_and_writing(client, db, owner, live, mai
     await client.post(APPLY, data=form(company_tagline="New"), headers={**live, **HTMX})
 
     response = await client.post("/app/settings/disconnect", headers=live)
-    assert response.status_code == 303 and response.headers["location"] == "/app"
+    assert response.status_code == 303
+    # Every write has stopped, and the dashboard is told so.
+    assert response.headers["location"] == "/app?disconnected=stopped"
     assert (await organisation(db, owner.org_id)).status == OrgStatus.DISCONNECTED
+    assert (
+        "no mailbox will be changed from now on"
+        in (await client.get(response.headers["location"])).text
+    )
 
     # The mailbox jobs still in the queue do nothing, and the run shows as stopped.
     await run_jobs()
@@ -270,6 +279,8 @@ async def test_delete_removes_every_row_and_file(
                 is_active=True,
             )
         )
+        # A checkout that was started once.
+        session.add(CheckoutAttempt(org_id=owner.org_id, seats=5, resolved_at=datetime.now(UTC)))
         await session.commit()
         token = (await session.execute(select(TrackedLink.token))).scalars().first()
     await subscribe(db, billing, owner.org_id, "sub_old", "cancelled")
@@ -293,7 +304,6 @@ async def test_delete_removes_every_row_and_file(
 
     assert await organisation(db, owner.org_id) is None
     assert set((await rows_per_table(db, owner.org_id)).values()) == {0}
-    assert not folder.exists()
 
     # The other customer is untouched.
     assert await organisation(db, other.org_id) is not None
@@ -302,8 +312,12 @@ async def test_delete_removes_every_row_and_file(
 
     # Signed out, and the old session opens nothing.
     assert (await client.get("/app")).headers["location"] == "/signup"
-    # Jobs that were still queued for the account find nothing and do nothing.
+    # The worker removes the stored images. Jobs that were still queued for the
+    # account find nothing and do nothing.
+    assert folder.is_dir()
     await run_jobs()
+    assert not folder.exists()
+    assert (Path(storage.root) / "orgs" / str(other.org_id) / "logos" / "keep.png").is_file()
 
 
 async def test_signing_in_again_after_deleting_starts_from_scratch(
@@ -380,20 +394,96 @@ async def test_payment_event_records_outlive_the_account(client, db, owner, head
     assert kept == 1
 
 
-async def test_account_is_gone_even_if_its_files_cannot_be_removed(
-    app, client, db, owner, headers, monkeypatch, caplog
-):
-    async def broken(prefix: str) -> int:
-        raise RuntimeError("storage is down")
+async def pending(db: Database) -> list[PendingFileRemoval]:
+    async with db.session() as session:
+        return list((await session.execute(select(PendingFileRemoval))).scalars())
 
-    monkeypatch.setattr(app.state.storage, "delete_prefix", broken)
+
+async def test_the_files_to_remove_are_on_record_even_if_nothing_can_be_queued(
+    app, client, db, owner, headers, monkeypatch
+):
+    storage = app.state.storage
+    folder = Path(storage.root) / "orgs" / str(owner.org_id)
+    await storage.put(f"orgs/{owner.org_id}/logos/abc.png", b"logo", "image/png")
+
+    async def queue_is_down() -> None:
+        raise RuntimeError("the job queue is unreachable")
+
+    monkeypatch.setattr("app.web.settings.request_sweep", queue_is_down)
     response = await client.post(
         "/app/settings/delete", data={"confirm": "acme.test"}, headers=headers
     )
     assert response.status_code == 200
     assert await organisation(db, owner.org_id) is None
-    # Logged with the folder, so the files can be removed by hand.
-    assert f"prefix=orgs/{owner.org_id}/" in caplog.text
+    # Saved with the deletion itself, so it does not depend on the queue.
+    (record,) = await pending(db)
+    assert record.prefix == f"orgs/{owner.org_id}/"
+    assert folder.is_dir()
+
+    # The worker's next scheduled sweep removes the files.
+    assert await sweep_files(db, storage) == {"swept": 1, "files": 6, "failed": 0, "closed": 0}
+    assert not folder.exists()
+
+
+async def test_a_sweep_that_fails_is_counted_and_tried_again(
+    app, client, db, owner, headers, monkeypatch, caplog
+):
+    storage = app.state.storage
+    folder = Path(storage.root) / "orgs" / str(owner.org_id)
+    await client.post("/app/settings/delete", data={"confirm": "acme.test"}, headers=headers)
+    working = storage.delete_prefix
+
+    async def down(prefix: str) -> int:
+        raise RuntimeError("storage is down")
+
+    monkeypatch.setattr(storage, "delete_prefix", down)
+    for expected in range(1, REPORT_AFTER_FAILURES + 1):
+        counts = await sweep_files(db, storage)
+        assert (counts["failed"], counts["closed"]) == (1, 0)
+        (record,) = await pending(db)
+        assert record.failures == expected and "storage is down" in record.last_error
+    # Reported as an error after an hour of failures, not on every try.
+    errors = [r for r in caplog.records if r.levelname == "ERROR" and "not removed" in r.message]
+    assert len(errors) == 1
+    assert folder.is_dir()
+
+    monkeypatch.setattr(storage, "delete_prefix", working)
+    assert (await sweep_files(db, storage))["failed"] == 0
+    (record,) = await pending(db)
+    assert (record.failures, record.last_error) == (0, None)
+    assert not folder.exists()
+
+
+async def test_a_photo_uploaded_after_the_first_sweep_is_removed_by_a_later_one(
+    app, client, db, owner, headers
+):
+    """A directory sync that was running when the account was deleted."""
+    storage = app.state.storage
+    prefix = f"orgs/{owner.org_id}/"
+    await client.post("/app/settings/delete", data={"confirm": "acme.test"}, headers=headers)
+    await sweep_files(db, storage)
+    assert not (Path(storage.root) / "orgs" / str(owner.org_id)).exists()
+
+    # The sync finishes its upload afterwards.
+    await storage.put(f"{prefix}photos/late.jpg", b"late", "image/jpeg")
+    hour_later = datetime.now(UTC) + timedelta(hours=1)
+    assert (await sweep_files(db, storage, now=hour_later))["files"] == 1
+    assert len(await pending(db)) == 1  # still being watched
+
+    # After a day of sweeps the record is closed.
+    day_later = datetime.now(UTC) + timedelta(hours=25)
+    assert (await sweep_files(db, storage, now=day_later))["closed"] == 1
+    assert await pending(db) == []
+
+
+async def test_a_record_for_a_folder_wider_than_one_organisation_removes_nothing(app, db):
+    storage = app.state.storage
+    await storage.put("orgs/someone/logos/keep.png", b"keep", "image/png")
+    async with db.session() as session:
+        session.add(PendingFileRemoval(prefix="orgs/"))
+        await session.commit()
+    assert (await sweep_files(db, storage))["failed"] == 1
+    assert (Path(storage.root) / "orgs" / "someone" / "logos" / "keep.png").is_file()
 
 
 async def test_only_the_owner_can_disconnect_or_delete(client, db, owner, make_user):

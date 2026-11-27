@@ -11,6 +11,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
 from app.config import get_settings
+from app.services.images import MAX_UPLOAD_BYTES
 from app.web.csrf import get_csrf_token
 
 APP_DIR = Path(__file__).resolve().parent.parent
@@ -68,6 +69,7 @@ def timeago(value: datetime | None, now: datetime | None = None) -> str:
 templates = Jinja2Templates(directory=TEMPLATES_DIR, context_processors=[_template_globals])
 templates.env.filters["timeago"] = timeago
 templates.env.globals["static_url"] = static_url
+templates.env.globals["max_upload_bytes"] = MAX_UPLOAD_BYTES
 
 
 def local_date(value: datetime | None) -> Markup:

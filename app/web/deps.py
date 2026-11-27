@@ -17,9 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.models import Organization, OrgStatus, User
 from app.services import accounts
+from app.services.billing import OrganizationGone
+from app.services.deploy import DispatchFailed
 from app.web.templating import templates
 
 SESSION_USER_KEY = "user_id"
+# The Google account the session was started by. If the user row is later bound
+# to a different Google account, sessions of the earlier one stop working.
+SESSION_SUB_KEY = "sub"
 SIGN_IN_PATH = "/signup"
 SETUP_PATH = "/app/setup"
 APP_HOME_PATH = "/app"
@@ -44,6 +49,7 @@ class AccessDenied(Exception):
 def start_session(request: Request, user: User) -> None:
     request.session.clear()  # never carry a pre-login session over
     request.session[SESSION_USER_KEY] = str(user.id)
+    request.session[SESSION_SUB_KEY] = user.google_sub
 
 
 async def current_user(
@@ -56,6 +62,8 @@ async def current_user(
         user = await session.get(User, uuid.UUID(raw))
     except ValueError:
         user = None
+    if user is not None and request.session.get(SESSION_SUB_KEY) != user.google_sub:
+        user = None  # signed in as a Google account this user no longer is
     if user is None:
         request.session.clear()
     return user
@@ -117,7 +125,20 @@ async def _access_denied(request: Request, exc: AccessDenied) -> HTMLResponse:
     )
 
 
+async def _dispatch_failed(request: Request, exc: DispatchFailed) -> Response:
+    """The run exists and is closed as failed. Its page explains and offers to try again."""
+    return _redirect(request, f"/app/deployments/{exc.deployment_id}")
+
+
+async def _organization_gone(request: Request, exc: OrganizationGone) -> Response:
+    """The account was deleted while this request waited. Nothing is left to show."""
+    request.session.clear()
+    return _redirect(request, SIGN_IN_PATH)
+
+
 def register_access_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(OrganizationGone, _organization_gone)  # type: ignore[arg-type]
+    app.add_exception_handler(DispatchFailed, _dispatch_failed)  # type: ignore[arg-type]
     app.add_exception_handler(LoginRequired, _login_required)  # type: ignore[arg-type]
     app.add_exception_handler(SetupRequired, _setup_required)  # type: ignore[arg-type]
     app.add_exception_handler(AccessDenied, _access_denied)  # type: ignore[arg-type]

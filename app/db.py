@@ -7,13 +7,39 @@ from fastapi import Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+# Connections kept apart for `side_session`. Each is held for one short statement.
+SIDE_POOL_SIZE = 2
+_SIDE = "side_sessions"
+
 
 class Database:
-    def __init__(self, url: str) -> None:
-        self.engine = create_async_engine(
-            url, pool_pre_ping=True, connect_args={"connect_timeout": 5}
+    def __init__(
+        self,
+        url: str,
+        *,
+        pool_size: int | None = None,
+        max_overflow: int | None = None,
+        pool_timeout: float | None = None,
+    ) -> None:
+        sizing = {
+            name: value
+            for name, value in (
+                ("pool_size", pool_size),
+                ("max_overflow", max_overflow),
+                ("pool_timeout", pool_timeout),
+            )
+            if value is not None
+        }
+        common = {"pool_pre_ping": True, "connect_args": {"connect_timeout": 5}}
+        self.engine = create_async_engine(url, **common, **sizing)
+        # A small pool of its own (see `side_session`). It connects only when used.
+        self._side_engine = create_async_engine(
+            url, **common, pool_size=SIDE_POOL_SIZE, max_overflow=0
         )
-        self._sessionmaker = async_sessionmaker(self.engine, expire_on_commit=False)
+        side_sessions = async_sessionmaker(self._side_engine, expire_on_commit=False)
+        self._sessionmaker = async_sessionmaker(
+            self.engine, expire_on_commit=False, info={_SIDE: side_sessions}
+        )
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
@@ -32,6 +58,23 @@ class Database:
 
     async def dispose(self) -> None:
         await self.engine.dispose()
+        await self._side_engine.dispose()
+
+
+def side_session(session: AsyncSession) -> AsyncSession:
+    """A second session, for saving one thing at once while `session` keeps its
+    transaction open (and with it, the locks it holds).
+
+    It does not come from the pool `session` came from. A request that holds a
+    connection and waits for a second one from the same pool can wait for ever
+    when every connection is held by a request doing the same; so these come from
+    a few connections set aside for the purpose. Whoever holds one of those waits
+    for nothing else, so the next in line gets it within milliseconds.
+
+    Use it for a single short statement, and never to touch a row `session` has
+    changed and not committed: that would wait on `session` itself.
+    """
+    return session.info[_SIDE]()
 
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:

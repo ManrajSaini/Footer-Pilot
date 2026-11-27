@@ -203,6 +203,21 @@ class RealDirectoryGateway(_DelegatedClient):
         data = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
         return DirectoryPhoto(data=data, mime_type=photo.get("mimeType") or "image/jpeg")
 
+    async def find_user_id(self, admin_email: str, email: str) -> str | None:
+        user = await self._run(self._find_user, admin_email, email)
+        return str(user["id"]) if user and user.get("id") else None
+
+    def _find_user(self, admin_email: str, email: str) -> dict[str, Any] | None:
+        # `userKey` may be a primary address or an alias; either way the answer is
+        # the account that receives mail for it today.
+        try:
+            request = self._service(admin_email).users().get(userKey=email, fields="id")
+            return request.execute()
+        except HttpError as error:
+            if error.resp.status == 404:  # nobody has this address
+                return None
+            raise
+
     def _get_photo(self, admin_email: str, user_id: str) -> dict[str, Any] | None:
         try:
             return self._service(admin_email).users().photos().get(userKey=user_id).execute()
@@ -269,6 +284,23 @@ class RealGmailGateway(_DelegatedClient):
             await asyncio.to_thread(self._patch_signature, email, html)
         except (GoogleAuthError, HttpError, OSError, httplib2.HttpLib2Error) as error:
             raise translate_write_error(error) from error
+
+    async def get_signature(self, email: str) -> str:
+        try:
+            return await asyncio.to_thread(self._read_signature, email)
+        except (GoogleAuthError, HttpError, OSError, httplib2.HttpLib2Error) as error:
+            raise translate_write_error(error) from error
+
+    def _read_signature(self, email: str) -> str:
+        # Reading a send-as setting is covered by the same settings scope as writing it.
+        request = self._send_as(email).get(userId="me", sendAsEmail=email, fields="signature")
+        return request.execute().get("signature") or ""
+
+    def _send_as(self, email: str) -> Any:
+        http = google_auth_httplib2.AuthorizedHttp(
+            self._credentials(email, SCOPE_GMAIL_SETTINGS), http=self._http()
+        )
+        return build("gmail", "v1", http=http, cache_discovery=False).users().settings().sendAs()
 
     def _patch_signature(self, email: str, html: str) -> None:
         http = google_auth_httplib2.AuthorizedHttp(

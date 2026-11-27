@@ -31,7 +31,8 @@ from app.signatures.schema import (
     OptionalHttpUrl,
     SignatureDesign,
     Template,
-    text,
+    Text40,
+    Text80,
 )
 from app.web import ratelimit
 from app.web.forms import error_text
@@ -49,10 +50,10 @@ class GeneratorInput(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    full_name: text(80) = ""
-    job_title: text(80) = ""
-    company_name: text(80) = ""
-    phone: text(40) = ""
+    full_name: Text80 = ""
+    job_title: Text80 = ""
+    company_name: Text80 = ""
+    phone: Text40 = ""
     email: EmailText = ""
     website_url: OptionalHttpUrl = None
     logo_url: OptionalHttpUrl = None

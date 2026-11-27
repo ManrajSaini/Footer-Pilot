@@ -17,8 +17,8 @@ from app.services import offboarding
 from app.services import signatures as signature_service
 from app.services.deploy import DeploymentInProgress
 from app.signatures.schema import SignatureDesign
-from app.storage import Storage, get_storage
 from app.tasks.deploy import start_deployment, start_removal
+from app.tasks.offboarding import request_sweep
 from app.web.deps import APP_HOME_PATH, current_org, require_member, require_set_up_org
 from app.web.templating import templates
 
@@ -59,6 +59,8 @@ async def _page(
         # Mailboxes that hold a signature FooterPilot wrote, and whether one is live
         # (and so would be applied to new people).
         "signed_count": await deploy_service.count_with_signature(session, organization.id),
+        # Of those: signatures a removal left alone because the person had changed them.
+        "left_alone_count": await deploy_service.count_left_alone(session, organization.id),
         "is_live": signature is not None and signature.published_design is not None,
         "running": running,
         "user": user,
@@ -156,7 +158,12 @@ async def remove_signatures(
     user: User = Depends(require_member),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
-    """Take the signature offline and remove it from every mailbox that has it."""
+    """Take the signature offline and remove it from every mailbox that has it.
+
+    A signature the person has changed is always left alone here. Overriding that
+    is a separate, confirmed action on the run's own page, for the mailboxes listed
+    there (`/app/deployments/{id}/remove-left-alone`).
+    """
     htmx = bool(request.headers.get("HX-Request"))
     try:
         deployment = await start_removal(session, organization, created_by=user.id)
@@ -188,10 +195,13 @@ async def disconnect(
     user: User = Depends(require_member),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    drained = True
     if organization.is_connected:
-        await offboarding.disconnect(session, organization)
-    # The dashboard explains the disconnected state and offers to reconnect.
-    return RedirectResponse(APP_HOME_PATH, status_code=303)
+        drained = await offboarding.disconnect(session, organization)
+    # The dashboard explains the disconnected state and offers to reconnect. It also
+    # says whether every write has stopped, or a few may still be finishing.
+    state = "stopped" if drained else "finishing"
+    return RedirectResponse(f"{APP_HOME_PATH}?disconnected={state}", status_code=303)
 
 
 @router.post("/app/settings/delete", response_class=HTMLResponse)
@@ -202,7 +212,6 @@ async def delete_account(
     user: User = Depends(require_member),
     session: AsyncSession = Depends(get_session),
     gateway: BillingGateway = Depends(get_billing),
-    storage: Storage = Depends(get_storage),
 ) -> HTMLResponse:
     domain = organization.domain
     if confirm.strip().lower() != domain.lower():
@@ -211,7 +220,7 @@ async def delete_account(
             request, session, user, organization, errors={"delete": error}, status_code=422
         )
     try:
-        await offboarding.delete_account(session, gateway, storage, organization)
+        await offboarding.delete_account(session, gateway, organization)
     except BillingError:
         logger.warning("account not deleted: billing unreachable org_id=%s", organization.id)
         return await _page(
@@ -223,4 +232,11 @@ async def delete_account(
             status_code=502,
         )
     request.session.clear()
+    try:
+        # Removing the stored images is on record with the deletion, and the worker
+        # gets to it within ten minutes whatever happens here. This only makes it
+        # happen straight away.
+        await request_sweep()
+    except Exception:
+        logger.warning("file sweep not requested; the scheduled one will do it", exc_info=True)
     return templates.TemplateResponse(request, "public/account_deleted.html", {"domain": domain})

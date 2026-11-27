@@ -64,32 +64,45 @@
   {% if attention %}
   <div class="mt-6">
     {% if removing %}
-    <h2 class="text-sm font-semibold text-slate-900">Mailboxes that still have the signature</h2>
-    <p class="mt-1 text-xs text-slate-500">It could not be removed from these. Try again, or the person can delete it in Gmail's settings.</p>
+    <h2 class="text-sm font-semibold text-slate-900">Mailboxes that still have a signature</h2>
+    <p class="mt-1 text-xs text-slate-500">
+      "Failed": it could not be removed; try again. "Left alone": the signature in
+      Gmail is no longer the one FooterPilot set (the person changed it, or it could
+      not be checked), so it was not touched. "Not reached": this run stopped first.
+    </p>
     {% else %}
     <h2 class="text-sm font-semibold text-slate-900">Mailboxes without the signature</h2>
     <p class="mt-1 text-xs text-slate-500">The latest result for each included person who does not have it.</p>
     {% endif %}
     <ul class="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 text-sm">
-      {% for employee in attention %}
+      {% for row in attention %}
       <li class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3">
-        <span class="font-medium text-slate-900">{{ employee.full_name or employee.email }}
-          <span class="font-normal text-slate-500">{{ employee.email }}</span>
+        <span class="font-medium text-slate-900">{{ row.employee.full_name or row.employee.email }}
+          <span class="font-normal text-slate-500">{{ row.employee.email }}</span>
         </span>
         <span class="text-xs">
-          <span class="rounded-full px-2 py-0.5 font-semibold {{ 'bg-red-100 text-red-800' if employee.apply_status == 'failed' else 'bg-slate-200 text-slate-700' }}">
-            {{ "Failed" if employee.apply_status == "failed" else "Skipped" }}
+          <span class="rounded-full px-2 py-0.5 font-semibold {{ 'bg-red-100 text-red-800' if row.kind == 'failed' else 'bg-slate-200 text-slate-700' }}">
+            {{ row.label }}
           </span>
-          <span class="ml-2 text-slate-600">{{ employee.apply_error }}</span>
+          <span class="ml-2 text-slate-600">{{ row.reason }}</span>
         </span>
       </li>
       {% endfor %}
     </ul>
     {% if can_retry %}
-    <button type="button" hx-post="{{ '/app/settings/remove-signatures' if removing else '/app/deployments/retry-failed' }}"
+    <button type="button" hx-post="{{ '/app/deployments/' ~ deployment.id ~ '/retry-removal' if removing else '/app/deployments/retry-failed' }}"
             hx-disabled-elt="this"
             class="mt-4 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
       {{ "Try again" if removing else "Retry failed" }}
+    </button>
+    {% endif %}
+    {% if left_alone %}
+    {# Acts on this run's own "Left alone" list above, and on nothing else. #}
+    <button type="button" hx-post="/app/deployments/{{ deployment.id }}/remove-left-alone"
+            hx-confirm="Remove the signature from the {{ left_alone }} {{ 'mailbox' if left_alone == 1 else 'mailboxes' }} listed as left alone, even though it was changed after FooterPilot set it? Whatever is there now will be gone. No other mailbox is touched."
+            hx-disabled-elt="this"
+            class="ml-2 mt-4 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50">
+      Remove from {{ "this one" if left_alone == 1 else "these " ~ left_alone }} as well
     </button>
     {% endif %}
   </div>

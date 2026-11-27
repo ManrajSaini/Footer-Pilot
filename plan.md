@@ -2,6 +2,8 @@
 
 This is the build plan for V1 of FooterPilot (product description: `idea.md`). It is written for a coding assistant to implement phase by phase. V2 ideas live in `later.md` and must not be built now.
 
+**Where things stand (2026-11-27):** phases 0 to 8 are built and committed. A launch-readiness review and eight follow-up rounds have been worked through since (section 19, which starts with a summary of the result); that work is in the working tree and not committed yet. The database is at revision `0015` and the suite has 1,069 tests. V1 is not deployed. The last review lists no open code findings. What remains needs the owner's accounts: applying `render.yaml` on Render, the launch checklist and the staging checks (all in `README.md`), a read-only check against a real Gmail mailbox, Razorpay test-mode runs of the webhook, a renewal and the recovery of a lost checkout, Google's requirements for the restricted Gmail settings scope, legal review of the privacy policy and terms, and Razorpay live mode. See sections 16 and 19.
+
 ## 1. How to use this plan
 
 - Build the phases in order. Each phase ends in a working, demoable state with a "Done when" checklist. Do not start a phase until the previous one passes its checklist.
@@ -28,6 +30,8 @@ These are deliberate. Do not build the fuller version.
 | Guided setup with video | Wizard with copy buttons and screenshot/video placeholders |
 | Live setup help | A "Book a setup call" link from config |
 | Click tracking | Aggregate counts per link, with a basic bot filter |
+| Paid plan per user | Seats the admin buys. A change of seats is a new subscription billed from the next renewal, with extra seats charged a full month at once; the running subscription is cancelled first. Self-serve changes are behind `SEAT_CHANGES_ENABLED`, off by default (Phase 7, section 19) |
+| International payments | Razorpay, priced in INR. International cards need enabling on the Razorpay account |
 
 FooterPilot sends no email of its own in V1 (no notifications, no receipts beyond what Razorpay sends).
 
@@ -60,7 +64,7 @@ HTMX and Alpine.js are vendored into `app/static/vendor/`, not loaded from a CDN
 ### 5.1 Processes
 
 - **web**: FastAPI app. Serves pages, HTMX fragments, the click redirect and the Razorpay webhook.
-- **worker**: Procrastinate worker. Runs directory sync, signature deployment and periodic tasks.
+- **worker**: Procrastinate worker. Runs directory sync, signature deployment, the application of webhook events and periodic tasks (the schedule is in `README.md`, "Background worker").
 - **Postgres**: application data and the job queue.
 
 Both processes are the same Docker image with different start commands.
@@ -82,14 +86,14 @@ Admin sign-in is a separate, ordinary "Sign in with Google" flow requesting only
 
 All Google calls go through two interfaces in `app/google/`:
 
-- `DirectoryGateway`: `verify_admin(admin_email)`, `list_users(admin_email)`, `get_photo(admin_email, user_id)`
-- `GmailGateway`: `verify_access(email)`, `set_signature(email, html)`
+- `DirectoryGateway`: `verify_admin(admin_email)`, `list_users(admin_email)`, `find_user_id(admin_email, email)` (who holds an address now), `get_photo(admin_email, user_id)`
+- `GmailGateway`: `verify_access(email)`, `set_signature(email, html)`, `get_signature(email)` (read back after every write, and before a signature is removed)
 
 Each has a real implementation and a fake one, selected by `GOOGLE_MODE=real|fake`. The fake directory serves about 12 employees from a JSON fixture (including one suspended user, one with no title or phone, one with a very long name). The fake Gmail records writes in memory or a dev table and can be told to fail for chosen addresses. With `ENV=dev` and `DEV_LOGIN=true`, a `/dev/login` route signs in a fake admin without Google. Both must be impossible to enable when `ENV=production` (fail at startup).
 
 The Google client libraries are synchronous. Call them through `asyncio.to_thread` inside the real gateways.
 
-Storage follows the same pattern: `Storage` interface with `r2` and `local` backends (`local` writes to `./var/media` and serves it at `/media`).
+Storage follows the same pattern: `Storage` interface with `r2` and `local` backends (`local` writes to `./var/media` and serves it at `/media`). So does the payment provider: `BillingGateway` in `app/billing/` (`plan_price`, `create_subscription`, `find_subscription`, `fetch_subscription`, `cancel_subscription`, and the two signature checks), with Razorpay and a fake, selected by `BILLING_MODE`.
 
 ### 5.4 Signature rendering
 
@@ -113,6 +117,7 @@ The signature row holds `draft_design` and `published_design`. The designer edit
 - For each employee, render the signature and take its SHA-256. If it equals `employees.applied_hash`, skip the Gmail call (unless the deployment is forced).
 - A `deployments` row tracks each run with counters. The UI polls it for progress.
 - One Procrastinate task per employee, so a failure for one mailbox never blocks the rest.
+- Every run also has a list of its mailboxes (`deployment_items`). A job acts only on a row that is still pending, and closing the row and counting it happen together, so a mailbox is written and counted once per run even when its job is delivered twice. Writes to one mailbox take turns (a lock per mailbox). A write is not exactly-once: if a worker dies after Gmail accepted it and before the result was saved, the same content is written again.
 
 ### 5.7 Multi-tenancy
 
@@ -124,11 +129,14 @@ Every tenant table has `org_id`. Route handlers get the organisation from a `cur
 app/
   main.py            # app factory, middleware, router registration
   config.py          # Settings (pydantic-settings)
-  db.py              # engine, session dependency
+  db.py              # engine, session dependency, side_session (a second connection)
+  observability.py   # error reporting (Sentry), off unless configured
   models/            # SQLAlchemy models
-  web/               # routers: public, auth, onboarding, dashboard, employees,
-                     #          designer, banners, analytics, billing, tracking, webhooks
-  services/          # sync, deploy, links, assets, billing, plans
+  web/               # routers: public, generator, auth, onboarding, dashboard, employees,
+                     #          designer, deployments, banner, analytics, billing, settings,
+                     #          tracking, health; plus access rules, CSRF, security headers
+  services/          # accounts, connection, sync, employees, images, signatures, deploy,
+                     # links, banners, analytics, plans, billing, offboarding
   google/            # gateway interfaces, real and fake implementations, fixtures
   storage/           # Storage interface, r2 and local backends
   billing/           # BillingGateway interface, Razorpay and fake implementations
@@ -147,17 +155,17 @@ Routers stay thin: parse input, call a service, render a template. Business logi
 
 ## 6. Data model
 
-UUID primary keys unless stated. All timestamps are `timestamptz` in UTC. Every table except `organizations` and `billing_events` has an indexed `org_id` foreign key with `ON DELETE CASCADE`.
+UUID primary keys unless stated. All timestamps are `timestamptz` in UTC. Every table that belongs to an organisation has an indexed `org_id` foreign key with `ON DELETE CASCADE`. The exceptions: `deployment_items` hangs off its deployment and its employee (both cascade); `checkout_attempts.org_id` is emptied instead (`ON DELETE SET NULL`), so that an attempt can outlive its account; and `billing_events`, `worker_heartbeat` and `pending_file_removals` belong to no organisation.
 
 ### 6.1 Tables
 
-**organizations**: `id`, `domain` (unique), `name`, `google_customer_id`, `status` (`pending` | `connected` | `disconnected`), `owner_user_id` (nullable), `plan` (`free` | `paid`), `paid_seats` (nullable; the seats the paid plan covers), `tracking_enabled` (default true), `daily_enforce` (default true), `connected_at`, `last_sync_at`, `last_sync_status`, `last_sync_error`, `created_at`.
+**organizations**: `id`, `domain` (unique), `name`, `google_customer_id`, `status` (`pending` | `connected` | `disconnected`), `owner_user_id` (nullable), `owner_google_sub` (the Google account that proved ownership), `plan` (`free` | `paid`), `paid_seats` (nullable; the seats the paid plan covers), `tracking_enabled` (default true), `daily_enforce` (default true), `connected_at`, `sync_requested_at`, `last_sync_at`, `last_sync_status`, `last_sync_error`, `created_at`.
 
 **users** (admins who sign in): `id`, `org_id`, `email` (unique), `google_sub` (unique), `name`, `picture_url`, `created_at`, `last_login_at`.
 
-**employees**: `id`, `org_id`, `google_user_id`, `email`, `first_name`, `last_name`, `full_name`, `job_title`, `department`, `phone_work`, `phone_mobile`, `photo_url`, `photo_etag`, `status` (`active` | `suspended` | `removed`), `excluded` (bool, admin-controlled), `short_id` (8-char base62, unique, used in tracking URLs), `applied_hash`, `applied_at`, `apply_status` (`never` | `applied` | `failed` | `skipped` | `over_limit`), `apply_error`, `synced_at`, `created_at` (decides who the plan covers first). Unique on (`org_id`, `google_user_id`).
+**employees**: `id`, `org_id`, `google_user_id`, `email`, `first_name`, `last_name`, `full_name`, `job_title`, `department`, `phone_work`, `phone_mobile`, `has_mailbox`, `photo_url`, `photo_etag`, `status` (`active` | `suspended` | `removed`), `excluded` (bool, admin-controlled), `short_id` (8-char base62, unique, used in tracking URLs), `applied_hash`, `attempted_hash` (what the last attempt tried to write), `mailbox_hash` (what Gmail held after our last write), `applied_at`, `apply_status` (`never` | `applied` | `failed` | `skipped` | `over_limit`), `apply_error`, `synced_at`, `created_at` (decides who the plan covers first). Unique on (`org_id`, `google_user_id`).
 
-**signatures**: `id`, `org_id` (unique in V1), `draft_design` (JSONB), `published_design` (JSONB, nullable), `published_at`, `updated_at`.
+**signatures**: `id`, `org_id` (unique in V1), `draft_design` (JSONB), `published_design` (JSONB, nullable), `published_at`, `removal_requested_at` (set while "remove from everyone" stands), `updated_at`.
 
 **assets**: `id`, `org_id`, `kind` (`logo` | `banner`), `storage_key`, `url`, `width`, `height`, `content_type`, `bytes`, `created_at`.
 
@@ -169,9 +177,17 @@ UUID primary keys unless stated. All timestamps are `timestamptz` in UTC. Every 
 
 **deployments**: `id`, `org_id`, `trigger` (`manual` | `test` | `sync` | `enforce` | `plan_change` | `remove`), `status` (`queued` | `running` | `completed` | `completed_with_errors` | `failed`), `total`, `succeeded`, `failed`, `skipped`, `created_by` (nullable user id), `created_at`, `finished_at`.
 
-**subscriptions**: `id`, `org_id` (indexed, not unique: a change of seats adds a row), `razorpay_subscription_id` (unique), `razorpay_plan_id`, `status`, `quantity`, `covered_quantity`, `starts_at`, `upfront_amount`, `currency`, `current_start`, `current_end`, `paid_through`, `last_event_at`, `created_at`, `updated_at`.
+**subscriptions**: `id`, `org_id` (indexed, not unique: every purchase and every change of seats adds a row, and rows are never deleted), `razorpay_subscription_id` (unique), `razorpay_plan_id`, `status`, `quantity`, `covered_quantity`, `starts_at`, `upfront_amount`, `currency`, `current_start`, `current_end`, `paid_through`, `last_event_at`, `created_at`, `updated_at`.
+
+**checkout_attempts**: `id` (sent to Razorpay as the subscription's `notes.attempt`), `org_id`, `seats`, `starts_at`, `upfront_amount`, `currency`, `created_at` (the app's clock), `sent_at`, `expire_by`, `stopped_at`, `resolved_at`, `razorpay_subscription_id`. A subscription about to be created, written down before Razorpay is asked. `sent_at` is saved, on a connection of its own, straight before Razorpay is asked, with `expire_by`, the last moment the subscription can be approved. Open (`resolved_at` empty) and not sent: nothing exists at Razorpay. Open and sent: its outcome is not on record, and it stays open until the subscription is found or `expire_by` is ten minutes past. `org_id` is emptied, not cascaded, when the organisation is deleted: an attempt that was sent and has no subscription on record outlives its account. Without an account it is closed when its subscription could no longer be approved, kept three more days for a late event (which reopens it), and then deleted; closing and deleting are single statements that apply only while it has no subscription id. An open attempt that carries `razorpay_subscription_id` means: this subscription is known and not yet confirmed as closed. It is then cancelled by that id, and closed (or, without an account, deleted) only on Razorpay's confirmation.
 
 **billing_events**: `id`, `razorpay_event_id` (unique), `event_type`, `payload` (JSONB), `received_at`, `processed_at`.
+
+**deployment_items**: `id`, `deployment_id`, `employee_id`, `outcome` (`pending` | `applied` | `skipped` | `removed` | `nothing_there` | `left_alone` | `failed` | `superseded`), `forced` (bool), `created_at` (the app's clock), `expected_applied_at`, `finished_at`; unique on (`deployment_id`, `employee_id`). One row per mailbox per run: the run's list, and what became of each mailbox in that run. A job acts only on a pending row, which is what makes a mailbox count once per run. For a removal the list is also what the admin confirmed, and `forced` marks an override confirmed for that mailbox. Rows of runs that apply are deleted after a week; removal rows are kept. A removal row also has `expected_applied_at`: the mailbox's `applied_at` when the row was made, which stands for the signature the row is about.
+
+**worker_heartbeat**: `id` (always 1), `beat_at`. One row, updated by the worker every five minutes.
+
+**pending_file_removals**: `id`, `prefix` (unique), `requested_at`, `last_swept_at`, `failures`, `last_error`. The stored files of deleted accounts, waiting to be removed.
 
 ### 6.2 SignatureDesign schema (version 1)
 
@@ -232,7 +248,7 @@ Established in Phase 1:
 - Renderer contract: `render_signature(design, employee, org_ctx)` in `app/signatures/render.py`, with `EmployeeData`, `OrgContext` and `BannerData` defined there. `OrgContext` carries `social_icon_base_url`, `logo_url`, `banner` and `powered_by_url`; the caller resolves assets to URLs. Banner and Powered-by rendering already work. Phase 6 added `OrgContext.link_map` and the link rewriting that uses it.
 - Decisions about what to show live in `_build_view` in Python. The Jinja templates in `app/signatures/templates/` only lay values out; read the rules at the top of `_macros.html.j2` before editing them.
 - Golden files in `tests/signatures/golden/` pin each template's exact HTML. After an intentional template change run `UPDATE_GOLDEN=1 uv run pytest tests/signatures/test_render.py` and review the diff.
-- Reuse the validated types in `app/signatures/schema.py` (`text(n)`, `Color`, `HttpUrl`, `OptionalHttpUrl`, `EmailText`) for any form that feeds a signature.
+- Reuse the validated types in `app/signatures/schema.py` (`Text40` to `Text160`, `Color`, `HttpUrl`, `OptionalHttpUrl`, `EmailText`) for any form that feeds a signature.
 - `preview_document()` wraps a signature for an `<iframe srcdoc>` preview. Elements that HTMX swaps in and JavaScript then styles must not have an `id`: HTMX copies `style` between same-id elements and wipes the script's changes. Use `data-` attributes (see `_generator_preview.html`).
 - `/generator/preview` is CSRF-exempt because it is stateless and public. Authenticated routes must never be exempted.
 
@@ -279,7 +295,7 @@ Established in Phase 5:
 - Gmail write errors are mapped in `translate_write_error`: `RetryableError` (retried by the queue, 5 tries, waits of 3, 9, 27, 81 s), `SkipError`, `PermanentError`, and `NotAuthorizedError`, which disconnects the organisation and stops the deployment.
 - The designer's apply endpoints go through `_save_form` first, so what is applied is exactly what is on screen. "Apply to me only" runs in the request (no queue) and publishes nothing. "Apply to everyone" publishes, then starts a forced manual deployment, so it also overwrites signatures employees edited themselves.
 - One manual deployment per organisation at a time is guaranteed by a partial unique index, not by application checks. Deployments still unfinished after 30 minutes are marked failed (`expire_stale_deployments`) so they cannot block new ones.
-- The deployment page lists the *current* failed and skipped employees (latest result per person), not a per-run history. There is no per-run item table.
+- The page of a run that applies lists the *current* failed and skipped employees (latest result per person), not a per-run history. Since the review every run has its own list (`deployment_items`, see "Established after the review"); the page of a removal is built from that list, the page of an apply run is not yet (`later.md`).
 - Including and excluding go through `change_exclusion` in `app/tasks/deploy.py`. Excluding queues `clear_signature`, which empties the mailbox's signature only if FooterPilot wrote it (`applied_hash` is set); a mailbox excluded before anything was applied is never touched. Including starts a one-person deployment of the live design. `applied_hash` is therefore the record of "our signature is in this mailbox".
 - `sync_org` takes an `after_changes` step that runs before the sync is marked finished, and the employees page's status fragment has an `applying` state. Together they keep the page refreshing until follow-up signature writes are done.
 - Scheduled jobs are in `app/tasks/periodic.py`: hourly `sync_all`, daily `enforce_all` at 03:30 UTC. After every successful sync, `deploy_changes_after_sync` updates the people whose details changed, if a design is published.
@@ -303,12 +319,12 @@ Established in Phase 7:
 
 - `app/services/plans.py` is the single source of truth for plan rules: which subscription states are paid (`PAID_STATUSES`), how many employees a plan covers (`seat_limit`: the free limit, or `organizations.paid_seats`), who is covered (`covered_ids`, with the limit read from the organisation's row inside the query) and `refresh_coverage`, which sets and clears the `over_limit` mark and returns the people who have just come within the limit. `_eligible` in `services/deploy.py` delegates to it.
 - Cover follows a fixed order (has our signature, then `employees.created_at`, then address), so it does not move between runs. Nothing is blocked wholesale: every kind of deployment simply covers the people the plan covers.
-- The paid plan is seat based. A subscription row is for a fixed quantity. Changing the seats creates a following subscription (`starts_at` = the running one's `current_end`, plus an upfront amount of a full cycle for any extra seats); when it is approved, `_retire_others` cancels the running one at Razorpay immediately, sets its `paid_through` to the end of the cycle already paid for and lifts its `covered_quantity`, so seats paid for part-way through a cycle last until that cycle ends. Razorpay never holds more than one chargeable subscription per organisation.
+- The paid plan is seat based. A subscription row is for a fixed quantity. Changing the seats creates a following subscription (`starts_at` = the running one's `current_end`, plus an upfront amount of a full cycle for any extra seats). Since the review the running one is cancelled at Razorpay *before* the new one is created (`start_checkout`, `_close_open`), with its `paid_through` set to the end of the cycle already paid for; when the new one is approved, `_retire_others` lifts the old row's `covered_quantity`, so seats paid for part-way through a cycle last until that cycle ends. Razorpay never holds more than one chargeable subscription per organisation. (As first built, the running one was cancelled only when the new one was approved; `_retire_others` still does that for a state an event could describe.)
 - Subscriptions are only ever cancelled at Razorpay immediately, never with `cancel_at_cycle_end`: Razorpay accepts that flag but neither its API nor its dashboard shows it afterwards, so it cannot be verified. Time already paid for is kept in `subscriptions.paid_through`; a row counts towards the paid plan while it is live at Razorpay or its `paid_through` is in the future (`_counts`), and the daily check lets it run out.
 - `organizations.plan` and `paid_seats` are only ever set in `billing_service._derive`, from the organisation's subscription rows, and those rows only change in `_apply`, from a state reported by Razorpay (webhook or API). After a change, `app/tasks/billing.py::apply_plan_change` refreshes coverage and starts a `plan_change` deployment.
 - Prices come from `gateway.plan_price()` and are computed on the server (`billing_service.quote`). The browser only ever sends a number of seats.
 - The payment provider sits behind `app/billing/base.py` (`BillingGateway`), with `real.py` (Razorpay SDK, run in a thread, errors mapped to `BillingRefused` and `BillingUnavailable`) and `fake.py`. `BILLING_MODE=fake` is the development default and is refused in production.
-- The webhook (`/webhooks/razorpay`, CSRF-exempt, authenticated by signature over the raw body) stores the event and applies it in one transaction. A repeat (same `x-razorpay-event-id`, or same body when the header is missing) is answered 200 and skipped. Events older than `subscriptions.last_event_at` are ignored, and an ended subscription is never revived. The stored payload keeps the subscription entity only.
+- The webhook (`/webhooks/razorpay`, CSRF-exempt, authenticated by signature over the raw body) checks and stores the event; the worker applies it, in one transaction (as first built, the webhook applied it itself). A repeat (same `x-razorpay-event-id`, or same body when the header is missing) is answered 200 and skipped. Events older than `subscriptions.last_event_at` are ignored, and an ended subscription is never revived. The stored payload keeps the subscription entity only.
 - The daily `periodic.daily_billing` job (02:00 UTC) re-reads each live subscription from Razorpay, which repairs a missed webhook and repeats a retirement that failed, and ends the paid plan when `paid_through` has passed.
 - Dates a customer compares with their bank or Razorpay go through the `local_date` filter: a `<time>` element that `static/js/localdates.js` rewrites in the viewer's time zone.
 - The `job_queue` test fixture empties Procrastinate's periodic registry. A worker that starts within ten minutes of a scheduled time queues that job itself, which made tests fail just after each hour.
@@ -321,7 +337,7 @@ Established in Phase 8:
 - Templates link to stylesheets and scripts with `static_url('css/app.css')`, which adds the file's content hash (`?v=...`). A changed file therefore has a new address and is never served stale from a browser's cache; an address with a hash is sent as cacheable for a year. Do not pass a template variable called `static_url`: it would hide the function.
 - `tests/conftest.py` sets every setting that could come from a developer's `.env` (support address, Sentry, Razorpay, R2), so nothing real reaches a test run.
 - Rate limits are `RateLimiter` objects on `app.state` (`generator_limiter`, `sign_in_limiter`, `click_limiter`). Use `ratelimit.enforce` to refuse with a 429, or `ratelimit.allowed` to carry on with less.
-- Leaving is in `app/services/offboarding.py`. `disconnect` only marks the organisation and stops its runs. `delete_account` cancels every open subscription first (`billing_service.close_all`) and refuses to delete if that fails, then deletes the organisation row (every table goes with it through `ON DELETE CASCADE`), then the stored files. A new table must keep that cascade; `test_delete_removes_every_row_and_file` checks every table that has an `org_id`.
+- Leaving is in `app/services/offboarding.py`. `disconnect` only marks the organisation and stops its runs. `delete_account` cancels every open subscription first (`billing_service.close_all`) and refuses to delete if that fails, then deletes the organisation row (every table goes with it through `ON DELETE CASCADE`), then the stored files. A new table must keep that cascade; `test_delete_removes_every_row_and_file` checks every table that has an `org_id`. The one deliberate exception is `checkout_attempts`: an attempt that was sent to Razorpay and has no subscription on record is detached (`org_id` emptied), not deleted, and `billing.settle_orphans` deals with it.
 - Removing the signature from everyone is a deployment with the trigger `remove` (`create_removal`, `remove_signature` in `services/deploy.py`). It first sets `published_design` to NULL, which is what keeps every automatic run from applying the signature again, then empties each mailbox whose `applied_hash` is set. It refuses to start while another run is writing mailboxes, and a partial unique index allows only one of "apply to everyone" and "remove from everyone" at a time. The progress page and the dashboard word a `remove` run differently (`removing` in the templates).
 - `signatures.published_design` is declared with `none_as_null=True`. Without it, assigning `None` stores the JSON value `null`, which `IS NOT NULL` queries then treat as a live design.
 - Every stored file lives under `orgs/<organisation id>/`, which is what makes deleting an account's files possible. `Storage.delete_prefix` refuses anything wider than one such folder.
@@ -329,6 +345,36 @@ Established in Phase 8:
 - Error reporting is started by `init_sentry` in both processes and sends no personal data (`app/observability.py`). The installed Sentry SDK is version 3, whose privacy options are the `data_collection` dictionary, not the older `send_default_pii`.
 - The long text pages (security, privacy, terms) extend `public/_document.html`. Privacy and terms carry a draft notice until `draft=True` is removed in `app/web/public.py`. The security page must stay true: a test compares the scopes it shows with the ones in `app/google/`.
 - `render.yaml` lists every production setting once, on the web service; the worker reads them from there. A new setting needs an entry in both lists.
+
+Established after the review (2026-11-26 and 27, all nine rounds):
+
+- A person is their Google account id (`users.google_sub`), never their address. Ownership is `owner_user_id` together with `owner_google_sub`; `User.owns()` checks both. When an address turns up under another Google account, `accounts.sign_in` binds the user row to it and changes nothing else: that account is not the owner, and the organisation carries on. A session carries the account id it was started with (`SESSION_SUB_KEY`), so it dies when the row is bound to another account. Ownership moves only through `verify_connection(..., take_over=True)`, and only within the Workspace account the organisation was connected to.
+- Every hour, after the directory sync, `deploy_service.out_of_date_ids` compares what each covered mailbox should hold with what was last written, and `deploy_changes_after_sync` updates the ones that differ. This is the repair for any work lost earlier, so nothing may rely on "the daily re-apply will fix it". A failed or skipped mailbox is tried again only when what should be written differs from what that attempt tried (`attempted_hash`). The same step finishes a removal from everyone whose jobs were lost (`removal_to_resume`). It does not run while another run is in progress.
+- `start_deployment` and `start_removal` raise `DispatchFailed` when jobs cannot be queued, after closing the run as failed. The web layer turns it into a redirect to the run's page.
+- Emptying a mailbox always goes through `_empty_mailbox`, which checks three things in order: our own record of who holds the address, Google's answer to who holds it now (`directory.find_user_id`), and that the signature Gmail holds is the one we wrote (`gmail.get_signature` against `mailbox_hash`, which is read back after every write). Anything else is left alone, unless the admin forces it.
+- Every run has a list (`deployment_items`), written with the run. `_tally` closes a mailbox's row and adds to the run's totals in one step, and only if the row was still pending, so a job delivered twice counts once; `apply_signature` and `remove_signature` return early when there is no pending row. Anything that creates a `Deployment` must add its rows (`create_deployment`, `create_removal`, `apply_to_self`).
+- What a removal's page offers comes from one function, `unfinished_in`: rows of that run, for mailboxes that still hold the signature the row was made for (`employees.applied_at` equal to the row's `expected_applied_at`) and are still in the state the row describes. The job checks the same thing again when it runs (`remove_signature`), so a signature applied after the row was made is never removed by it. "Try again" (`retry_of`) and the override (`left_alone_of`) act on exactly those. Only "Remove from everyone" itself touches the design.
+- Everything that writes to a mailbox takes that mailbox's lock after `_begin_write` and reads the employee again (`_lock_mailbox`): `apply_signature`, `apply_to_self`, `clear_signature`, `remove_signature`. A new code path that calls `gmail.set_signature` must do the same.
+- Razorpay is only asked to create a subscription for a `CheckoutAttempt` that is already saved, and only by `start_checkout`. An attempt is closed in the same commit as the subscription's row. Anything that creates or closes subscriptions for an organisation settles open attempts first (`_settle_attempts`). A sent attempt is closed only by an answer: the subscription was found, Razorpay refused, or the time to approve it is over. Never by "the list did not show it".
+- A second database connection inside a request is only ever taken with `side_session` (`app/db.py`), which has its own small pool. Taking one from the request's own pool while holding a connection can deadlock the pool.
+- A removal run that follows from an earlier one (retry, override, resume) copies `expected_applied_at` from the earlier run's row. Only a removal from everyone reads `employees.applied_at`, in the statement that picks its mailboxes.
+- A removal is bound to its own list (`deployment_items`). `remove_signature` does nothing for a mailbox without a pending row in that run, and overrides a changed signature only when that row is `forced`. Whether to override is never a request field or a job argument: `create_removal(left_alone_of=run)` works the list out from the run (`left_alone_in`). What a removal did not reach is read from the list (`removal_to_resume`), never from `employees.apply_status`, which may come from an unrelated earlier attempt. The same goes for exclusions (`excluded_with_signature`).
+- A signature that was looked at and left in place keeps its record (`applied_hash` stays, status `skipped` with `SKIP_CHANGED`; `is_left_alone`). That is what keeps it visible and lets the admin override it later.
+- Every code path that writes to Gmail calls `_begin_write` first, including the one that runs inside a web request (`apply_to_self`). There are two call sites of `gmail.set_signature`, both in `app/services/deploy.py`; a new one needs the guard and a test like `test_apply_to_me_writes_nothing_once_disconnect_has_said_writes_stopped`.
+- Every mailbox job calls `_begin_write` before it talks to Gmail. It takes a shared advisory lock for the organisation and re-reads the connection state; Disconnect takes the same lock exclusively (`lock_out_writes`). That is what makes "nothing is written after Disconnect returns" true.
+- A seat is for a mailbox: `plans.needs_seat()` (included and `has_mailbox`) is what coverage and seat counts use. `plans.eligible()` also lets through people without a mailbox, only so that a run can report them as skipped.
+- Billing: every function that changes subscriptions calls `_lock` (a per-organisation advisory lock) first. Subscription rows are never deleted and are only marked ended on Razorpay's word (`_cancel_confirmed`). Only one unpaid subscription is ever left open knowingly, and each is created with an expiry (`PAYMENT_WINDOW`). (After a request to Razorpay that got no answer, a second one may be created a minute later while the first is still being looked for; see `_settle_attempts`.) `unsettled()` says whether Razorpay may still hold something that should be cancelled; `tasks.billing.follow_up` ends every billing action and queues `billing.settle` when it does. Deleting an account holds the lock from the cancellations to the deletion; `_lock` raises `OrganizationGone` for whoever was waiting.
+- `subscriptions.last_event_at` is "known as of": a webhook's creation time, or the moment an API answer was asked for. Anything older is ignored. Webhook times are whole seconds, so "older" is judged in whole seconds, and an event from the same second as the marker is settled by asking Razorpay (`process_event`), not by trusting either.
+- `billing_service.cancel` closes every subscription that has not ended, whatever its state. `start_checkout` does the same before it creates anything, for a first purchase and for a change of seats alike (`_close_open`), and creates nothing unless Razorpay confirmed each. So the subscription being created is always the only one Razorpay holds that has not ended. The cancellations are committed before the new one is created, so a failure in between leaves a record that matches Razorpay, with the paid month kept (`paid_through`). Self-serve seat changes are behind `settings.seat_changes_enabled` (off by default; on in tests), checked in `quote`, which every purchase goes through.
+- `periodic.retry_stalled` queues again the jobs of workers that stopped reporting in. Every job must therefore be safe to run twice.
+- Retry timing: the queue library computes `wait + linear_wait * n + exponential_wait ** (n + 1)`. Use `wait` for a steady interval and keep `exponential_wait` at 2 or 3. `test_no_job_waits_longer_than_an_hour_between_tries` checks every job.
+- The webhook only verifies and stores (`store_event`); the `billing.process_event` job applies (`process_event`). Jobs for billing run on the `billing` queue; tests apply them with `run_queue(client, "billing")`, which the `deliver` helper does.
+- The request body limit is `FastAPI(max_body_size=...)` in `app/main.py`. Uvicorn's access log is off; `app/web/accesslog.py` logs the path only.
+- Stored files are removed by `sweep_files`, which works through `pending_file_removals` every ten minutes. Whatever deletes an account writes that record in the same transaction.
+- `/healthz/worker` reads `worker_heartbeat`, one row the heartbeat job updates, and from the queue's own tables the age of the oldest waiting job and of the longest-running one.
+- A new call to Google goes into the interface (`app/google/base.py`), the real and fake gateways, and the scripted fakes in `tests/fakes.py`. It is unproven until run once against a real domain: `signature-check` in `app/cli.py` exists for the Gmail read-back.
+- Length-limited strings are the named types `Text40`, `Text80`, `Text120`, `Text160` in `app/signatures/schema.py`.
+- `tests/conftest.py` refuses a test database whose name does not end in `_test`. `tests/test_queue_real.py` is the one test that uses the real job queue.
 
 ## 8. Phase 0: Foundations
 
@@ -520,6 +566,8 @@ Done when:
 
 **Status: built (2026-11-26).** Verified in a browser in fake billing mode on a scratch database: the free limit and its notices, buying seats, adding seats (upfront charge, covered at once), choosing fewer seats (from the renewal), the renewal itself, a failed charge, cancelling and the return to free. Against Razorpay test mode, from the development machine, the owner has run: a first purchase through Checkout, adding a seat (the upfront amount was charged), the old subscription showing as Cancelled in Razorpay, a charge on the new subscription started from Razorpay's dashboard, the quote for fewer seats, cancelling, and buying again after cancelling (results in `README.md`). Still open, because they need a public address or the real date: the webhook, a renewal on its own date (successful and failed), and the return to free when the paid month runs out.
 
+**Changed since, by the review (section 19).** The task list and the deviations below describe Phase 7 as it was built. What is different now: a change of seats cancels the running subscription first and only then creates the new one; self-serve changes are behind `SEAT_CHANGES_ENABLED` (off by default); a fresh purchase and "Cancel" close every subscription that has not ended, whatever its state; every checkout is written down before Razorpay is asked (`checkout_attempts`), so that a subscription whose answer was lost is found and cancelled; the webhook only stores the event and the worker applies it. `README.md`, "Plans and billing", describes the current behaviour.
+
 Answers to the open points below, from Razorpay's documentation and test mode: quantity updates are refused for UPI, e-mandate and domestic-card subscriptions, so the planned seat sync is not possible; `total_count` is required, with a stated maximum length of 100 years in the API reference and 10 years in the integration guide, so 120 monthly cycles are used; the currency is the Razorpay plan's, international cards work for card subscriptions, and UPI is INR only.
 
 Deviations from the task list:
@@ -569,10 +617,11 @@ Done when:
 
 **Status: built, not yet deployed (2026-11-26).** Everything that can be done without the production accounts is in place and verified on the development machine:
 
-- In a browser, in fake mode on a scratch database: every public page at phone width, the three new pages, the generator and designer previews under the new security policy (nothing blocked), the settings page, disconnecting, reconnecting and deleting an account.
+- In a browser, in fake mode on a scratch database: every public page at phone width, the three new pages, the generator and designer previews under the new security policy (nothing blocked), the settings page, disconnecting, reconnecting and deleting an account, and removing the signature from everyone and applying it again.
 - Razorpay's real payment window (test mode) opens under the security policy.
 - The Docker image builds, and started in production mode (dummy credentials, scratch database) it migrates, serves `/healthz`, sends the HTTPS-only headers, marks the session cookie `Secure`, has no development routes, and its worker logs the heartbeat.
 - `pip-audit` reports no known vulnerabilities.
+- The automated tests pass (955 after the first review's fixes; 1,069 after the ninth round).
 
 Still to do, all of which need the owner's accounts: apply `render.yaml` on Render (it has never been applied), run the launch checklist and the carried-over checks in `README.md` on the production deployment, have the privacy policy and terms reviewed, and switch Razorpay to live mode.
 
@@ -602,7 +651,7 @@ Tasks:
    - The banner image loading in a received email, and clicks counted from other devices (Phase 6).
    - The Razorpay webhook: register it at the public address in test mode and confirm a purchase, a seat change and a cancellation each arrive and are applied (Phase 7).
    - A renewal on its real date, successful and failed, and the return to free when a cancelled plan's paid month runs out (Phase 7).
-9. Switch billing to Razorpay live mode: live keys, a live plan, the webhook and its secret, and `BILLING_MODE=real`. "Delete account" must cancel every subscription row of the organisation (`billing_service.cancel` already does).
+9. Switch billing to Razorpay live mode: live keys, a live plan, the webhook and its secret, and `BILLING_MODE=real`. "Delete account" must cancel every subscription row of the organisation (`billing_service.close_all` does, and deletion is refused unless Razorpay confirms each).
 
 Done when:
 - The production deployment passes the end-to-end checklist.
@@ -623,6 +672,7 @@ Settings to define in `config.py` and `.env.example`:
 | `STORAGE_BACKEND`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL` | Image storage |
 | `BILLING_MODE` | `fake` (development default, refused in production) or `real` |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_ID` | Billing (required when `BILLING_MODE=real`) |
+| `SEAT_CHANGES_ENABLED` | Whether paying customers can change their number of seats themselves. Default `false` |
 | `FREE_PLAN_MAX_EMPLOYEES` | Default 5 |
 | `PRICE_DISPLAY` | Text shown on the pricing page |
 | `SETUP_CALL_URL`, `SUPPORT_EMAIL` | Wizard and footer links |
@@ -639,14 +689,160 @@ The human owner provides these. Phases 0 to 1 need none of them; fake mode cover
 | Phase 3 | Cloudflare R2 bucket with a public custom domain and API keys |
 | Phase 7 | Razorpay account with Subscriptions enabled, a monthly per-unit plan, API keys and a webhook secret |
 | Phase 8 | Render account, production domain name, final legal text, price and free-tier limit |
+| Phase 8 | Optional: a Sentry project, for its DSN |
 | Phase 8 | Razorpay live mode: live keys, a live monthly plan, the webhook registered at the public address, and international cards enabled on the account if selling outside India |
 
 ## 18. Known risks
 
 - **Domain-wide delegation friction.** Pasting a Client ID and scopes into the Admin console is the main drop-off point. The wizard copy, screenshots and error messages matter more than any other UI in V1.
-- **Google review requirements.** The DWD route is used because the admin grants access directly in the Admin console. Before onboarding outside customers, confirm in Google's current policies that no additional app verification applies to this model.
+- **Google review requirements.** The DWD route is used because the admin grants access directly in the Admin console. Google classifies `gmail.settings.basic` as a restricted scope. Before onboarding outside customers, confirm in Google's current policies whether verification or a security assessment applies to this model. Not confirmed yet.
 - **Employees can still edit their signature in Gmail.** Google offers no lock. The daily enforce run is the mitigation.
 - **Gmail's 10,000-character limit and HTML sanitising.** Keep templates lean and re-test rendering whenever a template changes.
 - **Click counts are approximate.** Mail security scanners follow links. V1 filters only obvious bots.
 - **Razorpay constraints.** A running subscription's quantity cannot be changed, which is why seats are bought with a following subscription (Phase 7). The price is in the plan's one currency (INR), international cards must be enabled on the account, and a monthly charge above ₹15,000 on a domestic card needs the customer's approval each time.
 - **The webhook is untested against real Razorpay** until the app has a public address. Until then the Billing page and the daily check ask Razorpay directly.
+- **The recovery of a lost checkout has only run against the fake gateway.** Listing subscriptions with the query it uses was checked read-only against Razorpay test mode (accepted, and the notes come back); finding and cancelling a real lost subscription by its attempt id was not. Neither was a cancel-first change of seats, which is why `SEAT_CHANGES_ENABLED` stays off until one has been watched on staging. Both are in the README's staging checks.
+- **Removal relies on Gmail returning a stored signature unchanged.** That is how a signature the person edited is told from ours. It has not been checked on a real mailbox (`python -m app.cli signature-check`). If Gmail alters what it stores, every removal lists every mailbox as left alone and asks the admin; nothing is removed by mistake.
+- **Database connections.** Each web process can open two connections more than its pool (`side_session`). Count them against the database plan's limit.
+- **The deployment file is untested.** `render.yaml` was written from Render's documentation and has never been applied. The image itself was run in production mode locally.
+- **The privacy policy and terms are drafts.** They show a draft notice and have parts in square brackets to fill in. They must be reviewed before customers are invited.
+- **One claim to settle.** The setup wizard says FooterPilot "cannot read, send or delete anyone's email". The Gmail settings permission also covers mail filters, which FooterPilot never uses. The security page uses the more exact "no access to messages"; decide whether the wizard should match it.
+- **Leaving has a cost for old emails.** After an account is deleted, images and counted links stop working in emails already sent. "Remove the signature from everyone" covers mailboxes, not sent mail (see `later.md`).
+- **Rate limits depend on the visitor's address.** Behind Render's proxy the app must see each visitor's own address. This is one of the first-deploy checks in `README.md`.
+
+## 19. Launch-readiness review (2026-11-26)
+
+An outside review of the repository listed twelve findings, and eight follow-up rounds reviewed the fixes (`review.md` holds the latest round only). Every finding was checked against the code before anything was changed. The tables below are the record, round by round; where a later round changed an earlier outcome, the earlier row says so.
+
+**Where it stands after the ninth round (2026-11-27).** The last review lists no open code findings. In short, what the rounds left behind:
+
+- **Ownership** belongs to a Google account id, never to an address.
+- **Mailbox writes.** Every write passes one guard (nothing after Disconnect) and takes the mailbox's own lock. Every run has a list of its mailboxes, and each is written and counted once per run. Lost work is repaired by the hourly check.
+- **Removal.** Before a mailbox is emptied, Google is asked who holds the address and Gmail what the signature is; one the person changed is left alone unless the admin confirms. "Try again" and the override act only on their own run's rows, and only on the signature those rows were made for.
+- **Billing.** One chargeable subscription at Razorpay at any time: everything else is cancelled, with Razorpay's confirmation, before a new one is created, for a first purchase and a change of seats alike. A checkout is written down before Razorpay is asked, so a subscription whose answer was lost is found and cancelled, also after its account is deleted. Webhooks are stored by the web process and applied by the worker.
+- **Operations.** Worker health endpoint, stalled jobs queued again, bounded retry delays, stored files removed by a retried job, a CI workflow.
+
+Decisions taken along the way, each explained where it was taken: runs are not pinned to a design revision (end of this section); a change of seats that is not paid for leaves the plan cancelled (after the fourth round); after a request to Razorpay that got no answer, the admin may buy again after one minute (sixth round); self-serve seat changes stay off until one has been watched on staging.
+
+Not verified by anyone yet, because each needs the owner's accounts: Gmail's read-back on a real mailbox, the real Razorpay webhook, a renewal on its date, recovery of a lost checkout and a cancel-first change of seats in Razorpay test mode, the Render deployment, the first CI run, and Google's requirements for the restricted scope. The README's launch checklist lists them.
+
+### First review (2026-11-26)
+
+Twelve findings. What was done:
+
+| Finding | Verdict | Outcome |
+|---|---|---|
+| FP-01 Ownership follows an email address | Real. Rated critical; in practice an insider edge case, but a genuine privilege gain | Fixed. An address under a new Google account no longer inherits the organisation, sessions are tied to the Google account, and another super admin can take over by passing the same check |
+| FP-02 Rollouts are not durable or pinned to a revision | Half real. Lost work was not repaired; "mixed versions" needs two publishes within the same moment, and the system converges anyway | Recovery fixed (hourly state check, a run that cannot be queued closes at once). Later rounds: every run now has a per-mailbox list, and a mailbox counts once per run (fourth round). Still not built: recording which design revision each mailbox received (`later.md`) |
+| FP-03 Removal and disconnect can write where they should not | Real, three parts | Fixed: no write on the strength of an old row whose address may have been reassigned; no new write after Disconnect. Reading the mailbox first, to see whether the signature is still FooterPilot's, was not built in this round and was built in the second; it still needs one check against real Gmail |
+| FP-04 A failed handoff after a sync is never repaired | Real | Fixed by the hourly state check, with or without the daily re-apply |
+| FP-05 Overlapping charges, orphaned payments | Real | Fixed: billing actions are serialised per organisation, a subscription row is never deleted, recent unpaid attempts are checked daily, a failed cancellation is chased by the worker and shown on the Billing page. At this point two subscriptions could still be chargeable for a while if Razorpay refused a cancellation. That was closed after the fourth round by cancelling first |
+| FP-06 Tracking opt-out and logs | Real | Fixed: links in old emails stop being counted, a link always opens even if counting fails, and the request log no longer carries query strings |
+| FP-07 Seats and mailboxes disagree | Real | Fixed: someone without a Gmail mailbox takes no seat, and a queued write checks the plan again when it runs |
+| FP-08 Webhook too slow | Real | Fixed: the webhook checks and stores the event and answers; the worker applies it. Waiting for a payment now ends with a clear message |
+| FP-09 Deleting images | Real | Fixed: files are removed by a job that is retried; image caching cut from a year to 30 days; the privacy text says what cannot be removed |
+| FP-10 Uploads limited too late | Real, and reachable without signing in | Fixed with the framework's request size limit (8 MB), and image decoding moved off the main loop |
+| FP-11 Worker health, database plan, test database | Real. One fact was wrong: Render's default database plan is its smallest paid one, not the free tier | Fixed: `/healthz/worker`, explicit plans in `render.yaml`, tests refuse a database whose name does not end in `_test`, one test runs a job through the real queue, and a CI workflow was added |
+| FP-12 Type annotations | Real, cosmetic | The eight invalid annotations are fixed. A full type check still reports about 45 other findings; making it a gate is in `later.md` |
+
+Product points from the same review: the home page promise was narrowed to "everyone you include"; the Apply dialog already said that existing signatures are overwritten; screenshots for the wizard, the delegation and privacy work, and whether click counting and photos should start switched off are the owner's decisions (section 18 and `later.md`).
+
+### Second round (2026-11-27)
+
+A follow-up review of the fixes above raised seven points. All were real, and one was a bug introduced by the first round of fixes (retry timing).
+
+| Point | Verdict | Outcome |
+|---|---|---|
+| 1. Deleting an account could leave a subscription at Razorpay | Real (a checkout racing the deletion) | Fixed. Cancelling the subscriptions and deleting the organisation now happen under one lock in one transaction, and a request that was waiting finds the organisation gone before it creates anything |
+| 2. Cancelling could leave an open checkout payable; an unpaid subscription stays payable for 30 years | Real | Fixed. Cancel also closes an attempt waiting for payment, and is not reported done unless Razorpay confirms each one. Only one attempt is ever open: a new one is refused while the old one cannot be cancelled. New subscriptions are created with a one-hour expiry (verified in Razorpay test mode), and unpaid ones are checked daily until Razorpay says they have ended |
+| 3. Removal and disconnect | Real | Fixed in code: before emptying a mailbox, Google is asked who holds the address now, and Gmail is asked what the signature is; one the person has changed is left alone, with a choice for the admin to remove it anyway. Disconnect waits for writes already under way and says whether it could. Still needed: one check on a real mailbox that Gmail returns a stored signature unchanged (`python -m app.cli signature-check`) |
+| 4. Image cleanup could be lost; retry delays were hours and days | Real. The delays were a bug from the first round: the queue library raises `exponential_wait` to a power | Fixed. The folder to remove is recorded in the same transaction as the deletion and swept every ten minutes for a day, which also catches a photo uploaded by a sync that was still running. Retry delays are now bounded and a test checks every job |
+| 5. Hourly repair skipped failed mailboxes and lost removals | Real | Fixed: a failed or skipped mailbox is tried again when what should be written has changed since, and a removal whose jobs were lost is finished. Not built, by decision: pinning a run to a design revision (see below) |
+| 6. A changed address paused the organisation | Real (the first fix overdid it) | Fixed. Ownership is recorded against the Google account (`owner_google_sub`). An address under a new account gets no access and changes nothing; it can only take over by passing the super-admin check, within the same Workspace account |
+| 7. Webhook ordering | Real | Fixed: an answer fetched from Razorpay moves the "known as of" marker, so a late event cannot undo it, and the browser's confirmation succeeds when the webhook got there first |
+
+Also from the status table: `/healthz/worker` now also fails when any job has waited more than 15 minutes, and the two remaining annotation warnings in test fixtures are fixed.
+
+### Third round (2026-11-27)
+
+The third review confirmed the earlier fixes and raised five narrower points. All five were real.
+
+| Point | Verdict | Outcome |
+|---|---|---|
+| 1. Forced removal could reach more mailboxes than the admin confirmed; an excluded person's changed signature was forgotten | Real. The override was a flag on "Remove from everyone", so it also covered failed mailboxes and signatures written since | Fixed. Each removal stores its list of mailboxes (`deployment_items`). The override is a separate action on one run's page and covers only the mailboxes that run left alone; a job does nothing for a mailbox not on its run's list. An excluded person's changed signature stays on record and has its own confirmed "Remove anyway" |
+| 2. "Apply to me only" was outside the Disconnect guard | Real | Fixed. It takes the same lock and re-reads the connection before writing. Two tests drive the real request; both fail without the guard |
+| 3. A seat change can leave two chargeable subscriptions; Cancel ignored halted, paused and unfinished ones | Real. The first cannot be fully prevented from our side: it depends on Razorpay accepting a cancellation | Cancel now closes everything that has not ended, and the Billing page offers it for those states. Self-serve seat changes are behind a switch that is off by default, as the review recommends. With it on, an unretired subscription within 48 hours of a charge is logged as an error. Still to do before switching it on: one change watched on staging. (The overlap itself was closed after the fourth round) |
+| 4. Removal recovery read the mailbox's latest status, which could be an old failure to apply | Real. The same flaw was in the recovery of exclusions | Fixed. Recovery reads the removal's own list; for exclusions it no longer looks at the status at all, only at whether the signature was deliberately left in place |
+| 5. A webhook from the same second as an API answer was dropped | Real (webhook times are whole seconds) | Fixed. Same-second events are settled by asking Razorpay; if it cannot be reached the event is kept and retried |
+
+From the notes: `/healthz/worker` now also fails when a job has run for more than 30 minutes, and jobs left "running" by a killed worker are queued again every ten minutes (they used to stay that way for ever, holding the mailbox's lock). Not built: a record of which design revision each mailbox received on apply runs (`later.md`). Still the owner's decision: whether click counting and photos start switched off for the pilot.
+
+Not verified by anyone yet, as the review says: real Gmail read-back, the real webhook, Render, the first CI run, Google's restricted-scope verification.
+
+### Fourth round (2026-11-27)
+
+Three blockers and two follow-ups. All real.
+
+| Point | Verdict | Outcome |
+|---|---|---|
+| 1. "Try again" on a removal's page started a removal from everyone | Real. It could switch a live signature off and empty every mailbox | Fixed. "Try again" is an action on that run and covers only what it failed on or did not reach; it never touches the design. An override is never repeated by it |
+| 2. A fresh purchase could leave a halted or paused subscription open | Real, also with seat changes off | Fixed. A fresh purchase first closes every older subscription that has not ended, and creates nothing unless Razorpay confirms. The overlap during a change of seats was unchanged in this round (closed straight after it, see below), and seat changes stay off by default |
+| 3. An apply job run twice counted twice, and could close a run early | Real, and made more likely by the stalled-job recovery added in round three | Fixed. Every run now has a list; a mailbox is written and counted once per run however often its job is delivered |
+| Follow-up: an override could act on a state that went away and came back | Real | Fixed. A row is only actionable while the mailbox has not been written since the row was made |
+| Follow-up: removal jobs in flight across the upgrade | Real in principle; no instance is deployed yet | Old jobs run without error and do nothing. The README says to deploy while no run is in progress |
+
+**Seat changes, after the fourth round.** The overlap the reviews kept returning to (an approved replacement beside an old subscription that could not be cancelled) is closed by changing the order: a change of seats now cancels the running subscription first and creates the new one only after Razorpay has confirmed. The cost is deliberate: a change that is started and not paid for leaves the plan cancelled, running until the paid month ends; the admin is told before continuing. `SEAT_CHANGES_ENABLED` stays off by default until one change has been watched with Razorpay test keys.
+
+### Fifth round (2026-11-27)
+
+Three blockers and an upgrade caveat. All real; the first is of little consequence in practice and was closed all the same.
+
+| Point | Verdict | Outcome |
+|---|---|---|
+| 1. A subscription Razorpay created could go unrecorded (answer lost, or not saved), and a later checkout would not know of it | Real, also for a first purchase. Low harm: nobody is shown that subscription's payment window, and it expires within the hour | Fixed. A checkout is written down first (`checkout_attempts`) and its id goes to Razorpay in the notes. Nothing more is created until Razorpay has been asked about an open attempt; what is found is recorded and cancelled. An event for such a subscription gives it its row |
+| 2. "Cancel" could return while a checkout was between cancelling the old subscription and creating the new one | Real, a narrow gap. The result was an unpaid attempt appearing after the cancel | Fixed. "Cancel" marks open attempts as stopped; the checkout reads its own attempt again, with the lock held, straight before it asks Razorpay |
+| 3. A queued "Try again" could remove a signature applied after it was queued | Real. The check was made when the retry was asked for, not when its job ran | Fixed. Each removal row records the signature it is about (`expected_applied_at`), and the job compares it under a lock on the mailbox that every write takes (`_lock_mailbox`), "Apply to me" included |
+| Caveat: revision 0013 was reshaped under the same id | Real in principle. Only the development database ever ran the first form, and it was rebuilt | Revision 0014 brings such a database to the same shape; checked on a copy built with the first form |
+
+Not changed, and said plainly: a mailbox write is not exactly-once. If a worker dies after Gmail accepted a write and before the result was saved, the job runs again and writes the same content again. The count stays right (one result per mailbox per run), and the mailbox ends up the same.
+
+### Sixth round (2026-11-27)
+
+Three findings. All real.
+
+| Point | Verdict | Outcome |
+|---|---|---|
+| 1. Deleting an account could throw away an unresolved checkout attempt, the one record a stray subscription can be found by | Real. The cleanup ignored "could not tell" and the attempt went with the account | Fixed. An open attempt outlives its account (`org_id` emptied). The worker asks Razorpay about it every ten minutes and cancels what turns up. Attempts whose subscription is on record, or that were never sent, still go with the account. (When the row is deleted was tightened in rounds seven to nine: never while its subscription is known and not confirmed as ended, and not until three days after it was closed) |
+| 2. A retry could record a newer signature than the one it was for, if a write landed between choosing its mailboxes and saving the run | Real. The run looked up each mailbox's last write a second time | Fixed. Retry, override and resume copy the expected signature from the earlier run's row. The job still compares it under the mailbox lock |
+| 3. "Razorpay's list shows nothing" after one minute was treated as proof that nothing was created | Real. The minute was also counted from when the attempt was written down, not from when Razorpay was asked | Fixed. `sent_at` and `expire_by` are saved straight before Razorpay is asked. A sent attempt stays open, and is asked about every ten minutes and at every checkout, until ten minutes after the subscription could last be approved. An attempt that was never sent is told apart and closed at once |
+
+**The policy for an ambiguous checkout** (the review asked for one). For one minute after a request that got no answer, nothing new is created. After that the admin may buy again while the earlier attempt is still being checked; if its subscription turns up it is recorded and cancelled. Not chosen: creating nothing until the earlier window has closed, which would make a customer wait up to an hour after a Razorpay timeout to guard against a subscription nobody was shown a payment window for. Switching to the strict policy is a one-line change in `_settle_attempts` (hold a new subscription while any sent attempt is open).
+
+### Seventh round (2026-11-27)
+
+Three findings, all in the recovery of a lost checkout. All real. The reviewer kept the one-minute retry policy.
+
+| Point | Verdict | Outcome |
+|---|---|---|
+| 1. For a deleted account, a signed event naming the stray subscription was only logged; the cleanup then relied on the list and dropped the record when the approval time ran out | Real. An approved subscription does not end when that time runs out | Fixed. The event's subscription id is saved on the attempt. With an id, the cleanup cancels by id and deletes the record only when Razorpay confirms the subscription has ended |
+| 2. A recovered unpaid subscription whose cancellation failed dropped out of the ten-minute round | Real. The attempt was closed before the cancellation was tried | Fixed. The attempt keeps the subscription's id and stays open until Razorpay confirms the cancellation; the round retries by id. A checkout that fails on it saves what it found |
+| 3. Saving "Razorpay is being asked" took a second connection from the pool the request already held one of | Real. Enough checkouts at once could wait on each other until the pool timed out | Fixed. That write uses two connections set aside for it (`side_session`). Tested with a pool of one, and with as many checkouts at once as the pool has connections |
+
+### Eighth round (2026-11-27)
+
+Two findings, both real, both in the recovery of a lost checkout.
+
+| Point | Verdict | Outcome |
+|---|---|---|
+| 1. The cleanup for deleted accounts read an attempt, asked Razorpay, and then deleted the row; an event saving the subscription's id in between was lost with it. An event arriving after the deletion found nothing | Real | Fixed. Nothing is deleted on what was read earlier. At expiry the row is closed by a statement that applies only while it has no id, and kept three days; a late event reopens it. The final delete is conditional in the same way. A known subscription keeps its row until Razorpay confirms it ended |
+| 2. A lost subscription found by listing got no cycle dates, so cancelling it in the same request ended the paid plan at once | Real (it needs such a subscription to have been paid, which nothing in the app makes possible, but the code path exists) | Fixed. Adoption copies Razorpay's `current_start` and `current_end`; cancelling keeps the plan until the cycle's end |
+
+### Ninth round (2026-11-27)
+
+One finding. Real, and narrow: it needs an accepted event to wait for the worker until after the record's three days.
+
+| Point | Verdict | Outcome |
+|---|---|---|
+| The final purge of a deleted account's attempt checked only whether an id had been applied to it, not whether an accepted event naming it was still waiting to be applied | Real | Fixed. The purge skips an attempt while any stored, unapplied event names it (`billing_events.payload`, the subscription's `notes.attempt`). When the worker applies the event, the attempt gets the id and the subscription is cancelled by it |
+
+**Why runs are not pinned to a design revision.** Every mailbox job writes what should be in the mailbox when the job runs. That is deliberate: if a newer design goes live while a run is in progress, writing the older one would be wrong, and the hourly check would only have to replace it. The cost is that a run's counts describe "brought up to date", not "received revision N". A per-mailbox history of each run would make reports exact and is in `later.md`; it would not change what ends up in any mailbox.

@@ -29,7 +29,7 @@ from app.services.billing import (
     Quote,
     SeatsRefused,
 )
-from app.tasks.billing import apply_plan_change
+from app.tasks.billing import follow_up, queue_event
 from app.web.deps import require_member, require_set_up_org
 from app.web.templating import templates
 
@@ -128,6 +128,11 @@ async def billing_page(
         "seat_price": money(price.amount, price.currency) if price else None,
         "price_display": settings.price_display,
         "fake_billing": settings.billing_mode == "fake",
+        "seat_changes_enabled": settings.seat_changes_enabled,
+        # Not giving a plan, but not ended at Razorpay: offered for closing.
+        "open_subscription": await billing_service.open_but_not_live(session, organization.id),
+        # Razorpay may still hold an earlier subscription we could not cancel yet.
+        "unsettled": await billing_service.unsettled(session, organization.id),
         # Set after "check with the payment provider", so the page can say it was done.
         "checked": bool(checked) and view.latest is not None,
         "state": None,
@@ -216,8 +221,7 @@ async def confirm(
             message="That payment could not be verified. If you were charged, your plan "
             "will still be updated once the payment provider confirms it.",
         )
-    if changed:
-        await apply_plan_change(session, organization)
+    await follow_up(session, organization, changed)
     if await billing_service.awaiting_payment(session, organization.id) is None:
         return _go()
     return _action(request, "activating")
@@ -237,14 +241,17 @@ async def activation(
     page waiting.
     """
     waiting = await billing_service.awaiting_payment(session, organization.id)
-    if waiting is not None and datetime.now(UTC) - waiting.created_at < ACTIVATION_WINDOW:
-        try:
-            if await billing_service.refresh(session, gateway, organization):
-                await apply_plan_change(session, organization)
-        except (NoSubscription, BillingError):
-            pass  # keep waiting; the next poll or the webhook will settle it
-        waiting = await billing_service.awaiting_payment(session, organization.id)
     if waiting is None:
+        return _go()
+    if datetime.now(UTC) - waiting.created_at >= ACTIVATION_WINDOW:
+        # Stop asking, and say so: the page must not go on promising "a few seconds".
+        return _action(request, "delayed")
+    try:
+        changed = await billing_service.refresh(session, gateway, organization)
+        await follow_up(session, organization, changed)
+    except (NoSubscription, BillingError):
+        pass  # keep waiting; the next poll or the webhook will settle it
+    if await billing_service.awaiting_payment(session, organization.id) is None:
         return _go()
     return _action(request, "activating")
 
@@ -258,8 +265,8 @@ async def refresh(
 ) -> Response:
     """Ask the payment provider for the subscriptions' state now."""
     try:
-        if await billing_service.refresh(session, gateway, organization):
-            await apply_plan_change(session, organization)
+        changed = await billing_service.refresh(session, gateway, organization)
+        await follow_up(session, organization, changed)
     except NoSubscription:
         return _go()
     except BillingError:
@@ -276,8 +283,8 @@ async def cancel(
     gateway: BillingGateway = Depends(get_billing),
 ) -> Response:
     try:
-        if await billing_service.cancel(session, gateway, organization):
-            await apply_plan_change(session, organization)
+        changed = await billing_service.cancel(session, gateway, organization)
+        await follow_up(session, organization, changed)
     except NoSubscription:
         pass
     except BillingRefused as error:
@@ -298,7 +305,10 @@ async def razorpay_webhook(
 ) -> JSONResponse:
     """Razorpay's notifications. Authenticated by signature, so it is exempt from CSRF.
 
-    Any 2xx answer tells Razorpay the event arrived; anything else makes it retry.
+    Any 2xx answer tells Razorpay the event arrived; anything else makes it retry,
+    and it expects the answer within five seconds. So the event is only checked and
+    stored here, and the worker applies it. If it cannot be handed to the worker
+    the answer is an error, Razorpay sends the event again, and it is handed on then.
     """
     declared = request.headers.get("content-length", "")
     if declared.isdecimal() and int(declared) > MAX_WEBHOOK_BYTES:
@@ -308,7 +318,7 @@ async def razorpay_webhook(
         raise HTTPException(status_code=413)
 
     try:
-        received = await billing_service.receive_event(
+        event_row_id = await billing_service.store_event(
             session,
             gateway,
             body,
@@ -321,14 +331,10 @@ async def razorpay_webhook(
     except InvalidEvent:
         raise HTTPException(status_code=400) from None
 
-    if received.plan_changed is not None:
-        try:
-            await apply_plan_change(session, received.plan_changed)
-        except Exception:
-            # The plan is already saved. Failing here would only make Razorpay resend
-            # an event we would then skip as a repeat; the daily re-apply catches up.
-            logger.exception("signatures not updated after a plan change")
-    return JSONResponse({"status": received.outcome})
+    if event_row_id is None:
+        return JSONResponse({"status": "duplicate"})
+    await queue_event(event_row_id)
+    return JSONResponse({"status": "queued"})
 
 
 def status_text(status: str) -> str:

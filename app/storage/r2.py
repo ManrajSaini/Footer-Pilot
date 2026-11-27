@@ -7,8 +7,10 @@ from botocore.config import Config
 
 from app.storage import check_prefix
 
-# Keys contain a content hash, so a stored object never changes and can be cached hard.
-CACHE_CONTROL = "public, max-age=31536000, immutable"
+# Keys contain a content hash, so a stored object never changes and can be cached.
+# Thirty days, not longer: when an account is deleted its images are removed here at
+# once, and this is how long a copy may still be served from a cache in between.
+CACHE_CONTROL = "public, max-age=2592000, immutable"
 
 
 class R2Storage:

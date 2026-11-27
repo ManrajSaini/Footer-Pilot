@@ -1,5 +1,6 @@
 """Promotional banners: one active per organisation, earlier ones kept for their counts."""
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -42,7 +43,8 @@ async def create_banner_asset(
     session: AsyncSession, storage: Storage, org_id: uuid.UUID, data: bytes
 ) -> Asset:
     """Validate, re-encode and store an uploaded banner image. Raises InvalidImageError."""
-    image = normalise_banner(data)
+    # In a thread: decoding and resizing must not hold up other requests.
+    image = await asyncio.to_thread(normalise_banner, data)
     key = f"orgs/{org_id}/banners/{image.digest}.{image.extension}"
     url = await storage.put(key, image.data, image.content_type)
     asset = Asset(

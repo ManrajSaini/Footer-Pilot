@@ -25,6 +25,7 @@ from app.services import signatures as signature_service
 from app.services.deploy import (
     FAIL_TEMPORARY,
     DeploymentInProgress,
+    Disconnected,
     NotInDirectory,
     OverPlanLimit,
 )
@@ -367,6 +368,10 @@ async def apply_to_me(
         outcome = await deploy_service.apply_to_self(
             session, google, organization, user, saved.design
         )
+    except Disconnected:
+        # Disconnected while this request was on its way: nothing was written. The
+        # dashboard explains and offers Reconnect.
+        return Response(status_code=200, headers={"HX-Redirect": APP_HOME_PATH})
     except NotInDirectory:
         return _apply_result(
             request,

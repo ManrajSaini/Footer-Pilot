@@ -1,6 +1,6 @@
 {# The logo part of the form. Replaced whole after an upload or removal; the hidden
    field carries the chosen logo into the next save of the form. #}
-<div id="logo-section" class="sm:col-span-2">
+<div id="logo-section" class="sm:col-span-2" data-upload>
   <input type="hidden" name="logo_asset_id" value="{{ logo.id if logo else '' }}">
   <div class="flex flex-wrap items-center gap-4">
     {% if logo %}
@@ -13,6 +13,7 @@
         {{ "Replace logo" if logo else "Upload logo" }}
         {# The file is sent on its own to the upload endpoint, never with the form. #}
         <input type="file" name="file" accept="image/png,image/jpeg,image/gif" class="sr-only"
+               data-max-bytes="{{ max_upload_bytes }}"
                hx-post="/app/designer/logo" hx-encoding="multipart/form-data" hx-trigger="change"
                hx-target="#logo-section" hx-swap="outerHTML" hx-sync="this:replace">
       </label>

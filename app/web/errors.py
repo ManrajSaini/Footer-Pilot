@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 _MESSAGES = {
     403: ("Not allowed", "You do not have access to this page, or your session expired."),
     404: ("Page not found", "The page you are looking for does not exist or has moved."),
+    413: ("That is too large", "The file or form you sent is larger than this site accepts."),
     429: ("Too many requests", "Please wait a minute, then try again."),
     500: ("Something went wrong", "An unexpected error occurred. Please try again shortly."),
 }

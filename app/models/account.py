@@ -60,6 +60,10 @@ class Organization(Base):
     owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", use_alter=True, ondelete="SET NULL")
     )
+    # The Google account (its `sub`) that passed the connection check. Ownership
+    # belongs to that account, not to whoever holds the owner's address later: if
+    # the user row is bound to another Google account, it stops being the owner.
+    owner_google_sub: Mapped[str | None] = mapped_column(String(255))
     plan: Mapped[str] = mapped_column(String(20), default=Plan.FREE)
     # On the paid plan: how many employees the seats paid for cover.
     paid_seats: Mapped[int | None] = mapped_column(Integer)
@@ -99,4 +103,7 @@ class User(Base):
     organization: Mapped[Organization] = relationship(foreign_keys=[org_id], lazy="joined")
 
     def owns(self, organization: Organization) -> bool:
-        return organization.owner_user_id == self.id
+        return (
+            organization.owner_user_id == self.id
+            and organization.owner_google_sub == self.google_sub
+        )

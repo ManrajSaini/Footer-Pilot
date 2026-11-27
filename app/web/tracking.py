@@ -7,6 +7,7 @@ it does as little as possible: no session, no cookies, and the destination comes
 from the stored link, never from the request.
 """
 
+import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -19,6 +20,7 @@ from app.services.links import TOKEN_LENGTH
 from app.web import ratelimit
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 CLICK_RATE_LIMIT = 120  # recorded clicks per client IP ...
 CLICK_RATE_WINDOW = 60  # ... per this many seconds
@@ -45,20 +47,24 @@ async def click(
     if not _TOKEN.fullmatch(token):
         raise HTTPException(status_code=404)
 
-    # A link in an email must always open, so a caller over the limit is still sent
-    # on. Its clicks are just not recorded: one address cannot inflate the counts or
-    # fill the table.
-    within_limit = ratelimit.allowed(request.app.state.click_limiter, request)
-    if request.method == "HEAD" or not within_limit:
-        # Link checkers ask with HEAD. They get the same answer; nothing is recorded.
-        target = await link_service.destination(session, token)
-    else:
-        target = await link_service.record_click(
-            session,
-            token,
-            e if _SHORT_ID.fullmatch(e) else None,
-            request.headers.get("user-agent"),
-        )
+    # Where the link leads is settled first. Counting comes second and can never
+    # stand in the way: a link in an email must always open.
+    target = await link_service.destination(session, token)
     if target is None:
         raise HTTPException(status_code=404)
+
+    # Not counted: link checkers (they ask with HEAD), and a caller over the limit,
+    # so that one address cannot inflate the counts or fill the table.
+    within_limit = ratelimit.allowed(request.app.state.click_limiter, request)
+    if request.method != "HEAD" and within_limit:
+        try:
+            await link_service.record_click(
+                session,
+                token,
+                e if _SHORT_ID.fullmatch(e) else None,
+                request.headers.get("user-agent"),
+            )
+        except Exception:
+            logger.exception("click not recorded")
+            await session.rollback()
     return RedirectResponse(target, status_code=302, headers=_HEADERS)

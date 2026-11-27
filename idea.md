@@ -2,6 +2,8 @@
 
 *Working name: FooterPilot*
 
+*Status (November 2026): Version 1 is built and tested, but not launched yet. The remaining steps are putting it online, having the privacy policy and terms reviewed, and switching on live payments. Build details are in `plan.md`; ideas held back for later are in `later.md`.*
+
 ---
 
 ## 1. The Idea in One Line
@@ -76,7 +78,7 @@ The app automatically pulls in every employee's name, job title, phone number an
 
 ### 5.4 Signature Designer
 
-A visual, drag-and-drop editor to build the company signature: logo, colors, fonts, contact details, social media links and a company tagline. Includes a small set of ready-made professional templates to start from.
+A visual editor to build the company signature. The admin starts from one of four ready-made professional templates, then sets the logo, colors, fonts, contact details, social media links and a company tagline, and sees the result change as they go. Free drag-and-drop layout is planned for V2.
 
 **Why:** admins are not designers. Templates and a visual editor let anyone create a professional result in minutes.
 
@@ -94,7 +96,7 @@ Apply the signature to every employee's email at once. Employees don't need to d
 
 ### 5.7 Automatic Updates
 
-New hires automatically get the signature. Title, phone or name changes update automatically. Design changes roll out to everyone instantly.
+New hires automatically get the signature. Title, phone or name changes update automatically, within about an hour. Design changes roll out to everyone as soon as the admin applies them. Google lets employees edit their own signature, so the company signature is put back once a day.
 
 **Why:** removes ongoing manual work — the main reason companies keep paying month after month.
 
@@ -113,14 +115,14 @@ See how many people clicked on banners and links.
 ### 5.10 Pricing & Billing
 
 - **Free tier:** for very small teams, with our small "Powered by" link in the signature.
-- **Paid plan:** per user, per month, with the "Powered by" link removed.
-- **Simple self-serve checkout** with international payments.
+- **Paid plan:** per seat, per month. The admin buys one seat for each employee who gets the signature and adds seats as they hire, with the "Powered by" link removed.
+- **Simple self-serve checkout.** Payments run through Razorpay and are priced in Indian rupees at launch. Cards from other countries work once they are enabled on our Razorpay account.
 
-**Why:** the free tier spreads the product by word of mouth; per-user pricing grows naturally as customers hire.
+**Why:** the free tier spreads the product by word of mouth; per-seat pricing grows naturally as customers hire.
 
 ### 5.11 Trust & Privacy Basics
 
-A clear privacy policy, terms of service and a plain-language page explaining what we can and cannot access ("We never read your emails").
+A clear privacy policy, terms of service and a plain-language page explaining what we can and cannot access ("We never read your emails"). Leaving is just as clear: from the Settings page an admin can remove the signature from every mailbox, disconnect the company, or delete the account and its data.
 
 **Why:** admins are approving company-wide access, so trust is a key part of the sale, not an extra.
 
@@ -208,6 +210,12 @@ Pursue recognized security certifications and provide ready answers to customer 
 
 **Why:** required to win larger and more security-conscious customers.
 
+### 6.13 Drag-and-Drop Designer
+
+Let admins rearrange the parts of the signature freely, beyond the ready-made templates.
+
+**Why:** V1 launches with templates to stay simple and to look right in every email program. Larger brands will want more control over the layout.
+
 ### V2 Success Milestone
 
 - Microsoft 365 customers live alongside Google Workspace customers
@@ -245,7 +253,8 @@ To stay focused, we will **not** build:
 |---|---|---|
 | **Email platform** | Google Workspace | + Microsoft 365 / Outlook |
 | **Setup** | Guided admin approval | One-click marketplace install |
-| **Signatures** | One company-wide design | Department, role and region variations |
+| **Signatures** | One company-wide design, from templates | Department, role and region variations, drag-and-drop layout |
+| **Pricing** | Free tier, plus a monthly plan per seat | + annual plans, more currencies |
 | **Marketing** | Banners + basic click tracking | Scheduling, targeting, testing, reports |
 | **Control** | Single admin | Multiple admins, brand lock, change history |
 | **Compliance** | Privacy basics | Legal disclaimers, security certification |

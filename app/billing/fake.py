@@ -51,6 +51,13 @@ class FakeBillingGateway:
         self.price = FAKE_PRICE
         # Set to an exception to make the next calls fail the way Razorpay can.
         self.fail_with: Exception | None = None
+        # Until when each subscription could be approved, as it was created.
+        self.expiries: dict[str, datetime | None] = {}
+        # The notes each subscription was created with.
+        self.notes: dict[str, dict[str, str]] = {}
+        # Set to make `create_subscription` create the subscription and then fail,
+        # the way a lost answer looks from here: it exists, and we were not told.
+        self.lose_answers = False
 
     @property
     def key_id(self) -> str:
@@ -82,6 +89,7 @@ class FakeBillingGateway:
         start_at: datetime | None = None,
         upfront_amount: int = 0,
         upfront_label: str = "",
+        expire_by: datetime | None = None,
     ) -> RemoteSubscription:
         self._check()
         subscription = RemoteSubscription(
@@ -94,7 +102,18 @@ class FakeBillingGateway:
         self.created.append(
             Created(subscription.id, quantity, start_at, upfront_amount, upfront_label)
         )
+        self.expiries[subscription.id] = expire_by
+        self.notes[subscription.id] = dict(notes)
+        if self.lose_answers:
+            raise BillingUnavailable("the answer was lost on the way back")
         return subscription
+
+    async def find_subscription(self, attempt: str, since: datetime) -> RemoteSubscription | None:
+        self._check()
+        for subscription_id, notes in self.notes.items():
+            if notes.get("attempt") == attempt:
+                return self.subscriptions[subscription_id]
+        return None
 
     async def fetch_subscription(self, subscription_id: str) -> RemoteSubscription:
         self._check()

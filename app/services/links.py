@@ -113,16 +113,23 @@ async def load_link_map(
 
 async def record_click(
     session: AsyncSession, token: str, employee_short_id: str | None, user_agent: str | None
-) -> str | None:
-    """Store a click and return where to send the visitor, or None for an unknown token.
+) -> bool:
+    """Store a click on a counted link. Returns whether one was stored.
 
-    The destination comes only from the stored link.
+    Nothing is stored for an unknown token, or once the organisation has switched
+    click counting off: links in emails sent before that still pass through here,
+    and must stop being counted the moment the setting changes.
     """
-    link = (
-        await session.execute(select(TrackedLink).where(TrackedLink.token == token))
-    ).scalar_one_or_none()
-    if link is None:
-        return None
+    row = (
+        await session.execute(
+            select(TrackedLink, Organization.tracking_enabled)
+            .join(Organization, Organization.id == TrackedLink.org_id)
+            .where(TrackedLink.token == token)
+        )
+    ).one_or_none()
+    if row is None or not row.tracking_enabled:
+        return False
+    link = row.TrackedLink
 
     employee_id = None
     if employee_short_id:
@@ -144,10 +151,10 @@ async def record_click(
         )
     )
     await session.commit()
-    return link.target_url
+    return True
 
 
 async def destination(session: AsyncSession, token: str) -> str | None:
-    """Where a token leads, without recording anything (for HEAD requests)."""
+    """Where a token leads. The destination comes only from the stored link."""
     result = await session.execute(select(TrackedLink.target_url).where(TrackedLink.token == token))
     return result.scalar_one_or_none()

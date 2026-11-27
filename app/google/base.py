@@ -100,6 +100,15 @@ class DirectoryGateway(Protocol):
         """A user's profile photo, or None if they have not set one."""
         ...
 
+    async def find_user_id(self, admin_email: str, email: str) -> str | None:
+        """The Google id of whoever holds `email` right now, or None if nobody does.
+
+        Asked just before a signature is emptied. A mailbox is written by address, and
+        our copy of the directory is up to an hour old: the address may have been
+        given to someone else since.
+        """
+        ...
+
 
 class GmailGateway(Protocol):
     async def verify_access(self, email: str) -> None:
@@ -114,6 +123,13 @@ class GmailGateway(Protocol):
 
         Raises NotAuthorizedError (delegation is gone), RetryableError, SkipError or
         PermanentError.
+        """
+        ...
+
+    async def get_signature(self, email: str) -> str:
+        """The signature Gmail holds for `email` now, as Gmail returns it ("" for none).
+
+        Raises the same errors as `set_signature`.
         """
         ...
 

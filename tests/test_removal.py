@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from httpx2 import AsyncClient
 from sqlalchemy import select
 
+from app.config import get_settings
 from app.db import Database
 from app.google.base import (
     GoogleGateways,
@@ -19,15 +20,18 @@ from app.google.base import (
 from app.models import (
     ApplyStatus,
     Deployment,
+    DeploymentItem,
     DeploymentStatus,
     DeploymentTrigger,
     Employee,
+    EmployeeStatus,
     Organization,
     OrgStatus,
     Signature,
     User,
 )
 from app.services import deploy as deploy_service
+from app.services import plans
 from app.services.sync import sync_org
 from app.tasks.billing import apply_plan_change
 from app.tasks.deploy import enforce_all
@@ -340,9 +344,9 @@ async def test_a_mailbox_that_refuses_is_listed_and_can_be_tried_again(
 
     page = squash((await client.get(progress)).text)
     assert f"Finished, but 1 of {WITH_MAILBOX} mailbox still has the signature." in page
-    assert "Mailboxes that still have the signature" in page
+    assert "Mailboxes that still have a signature" in page
     assert "liam.oconnor@acme.test" in page and "could not be removed" in page
-    assert f'hx-post="{REMOVE}"' in page and "Try again" in page
+    assert f'hx-post="{progress}/retry-removal"' in page and "Try again" in page
     assert "1 mailbox has the FooterPilot signature" in squash(
         (await client.get("/app/settings")).text
     )
@@ -350,7 +354,7 @@ async def test_a_mailbox_that_refuses_is_listed_and_can_be_tried_again(
     # Google lets it through now. "Try again" only goes to the mailbox that is left.
     del mail.fail["liam.oconnor@acme.test"]
     writes = len(mail.writes)
-    again = await client.post(REMOVE, headers={**live, **HTMX})
+    again = await client.post(f"{progress}/retry-removal", headers={**live, **HTMX})
     assert again.status_code == 200 and again.headers["HX-Redirect"] != progress
     await run_jobs()
     assert mail.writes[writes:] == [("liam.oconnor@acme.test", "")]
@@ -370,6 +374,14 @@ async def _removal_in_progress(db: Database, org_id, employee: Employee) -> Depl
             status=DeploymentStatus.RUNNING,
         )
         session.add(run)
+        # The run's own list: a removal job does nothing for a mailbox not on it.
+        session.add(
+            DeploymentItem(
+                deployment_id=run.id,
+                employee_id=employee.id,
+                expected_applied_at=employee.applied_at,
+            )
+        )
         await session.commit()
         return run
 
@@ -551,3 +563,161 @@ async def test_applying_again_goes_to_everyone_included_now_not_to_who_had_it_be
     assert aisha.email not in has_it  # had it before, excluded since
     assert james.email not in has_it  # still excluded
     assert has_it == (had_it | {liam.email}) - {aisha.email}
+
+
+# --- A mailbox is only ever written on behalf of the person who holds it now ------------
+
+
+async def test_a_row_for_someone_who_left_never_causes_a_write_to_their_old_address(
+    client, db, owner, live, mail, run_jobs
+):
+    """Their address may have been given to a new person, whose mailbox it now is."""
+    async with db.session() as session:
+        old = (
+            await session.execute(select(Employee).where(Employee.email.like("james%")))
+        ).scalar_one()
+        address = old.email
+        old.status = EmployeeStatus.REMOVED  # left the directory, signature still recorded
+        # The newcomer with the same address was excluded, so FooterPilot wrote nothing.
+        session.add(
+            Employee(
+                org_id=owner.org_id,
+                google_user_id="g-new-james",
+                email=address,
+                full_name="James Newcomer",
+                short_id="newjames",
+                excluded=True,
+            )
+        )
+        await session.commit()
+    writes_before = mail.written_to.count(address)
+
+    await remove(client, live)
+    await run_jobs()
+    # Nothing was sent to that address, and the old record is simply closed.
+    assert mail.written_to.count(address) == writes_before
+    assert await signed(db, owner.org_id) == []
+    run = (await deployments(db))[-1]
+    assert (run.status, run.succeeded, run.failed) == (DeploymentStatus.COMPLETED, WITH_MAILBOX, 0)
+
+
+async def test_excluding_never_writes_to_an_address_someone_else_now_holds(
+    app, db, owner, live, mail
+):
+    async with db.session() as session:
+        old = (
+            await session.execute(select(Employee).where(Employee.email.like("james%")))
+        ).scalar_one()
+        old.excluded = True
+        session.add(
+            Employee(
+                org_id=owner.org_id,
+                google_user_id="g-new-james",
+                email=old.email.upper(),  # the same address, however it is written
+                full_name="James Newcomer",
+                short_id="newjames",
+            )
+        )
+        await session.commit()
+        old_id, address = old.id, old.email
+    writes_before = mail.written_to.count(address)
+
+    assert await deploy_service.clear_signature(db, app.state.google, old_id) is False
+    assert mail.written_to.count(address) == writes_before
+    assert address not in await signed(db, owner.org_id)
+
+
+# --- Nothing new is written after Disconnect ---------------------------------------------
+
+
+async def test_a_removal_queued_by_excluding_someone_does_not_run_after_disconnect(
+    client, db, owner, live, mail, run_jobs
+):
+    james = next(e for e in await employees(db, owner.org_id) if e.email.startswith("james"))
+    await client.post(
+        f"/app/employees/{james.id}/excluded", data={"excluded": "true"}, headers=live
+    )
+    await client.post("/app/settings/disconnect", headers=live)
+    writes = len(mail.writes)
+
+    await run_jobs()
+    assert len(mail.writes) == writes
+    # Still on record, so that it can be removed once the domain is connected again.
+    assert james.email in await signed(db, owner.org_id)
+
+
+async def test_a_queued_apply_does_not_run_after_disconnect(app, db, owner, live, mail):
+    james = next(e for e in await employees(db, owner.org_id) if e.email.startswith("james"))
+    async with db.session() as session:
+        organization = await session.get(Organization, owner.org_id)
+        run, _ = await deploy_service.create_deployment(
+            session, organization, DeploymentTrigger.SYNC, employee_ids={james.id}
+        )
+        organization.status = OrgStatus.DISCONNECTED
+        await session.commit()
+    writes = len(mail.writes)
+    outcome = await deploy_service.apply_signature(
+        db, app.state.google, james.id, run.id, force=True
+    )
+    assert outcome.status is None and len(mail.writes) == writes
+
+
+# --- Seats are for mailboxes that can hold a signature ------------------------------------
+
+
+async def test_someone_without_gmail_takes_no_place_within_the_plans_limit(
+    client, db, owner, headers, mail, run_jobs, monkeypatch
+):
+    monkeypatch.setattr(get_settings(), "free_plan_max_employees", 3)
+    # First in line by address, but with no Gmail mailbox.
+    async with db.session() as session:
+        admin = (
+            await session.execute(select(Employee).where(Employee.email == "admin@acme.test"))
+        ).scalar_one()
+        admin.has_mailbox = False
+        await session.commit()
+        organization = await session.get(Organization, owner.org_id)
+        coverage = await plans.coverage(session, organization)
+    # Nine people need a seat (Tom and the admin have no mailbox); three are covered.
+    assert (coverage.included, coverage.covered, coverage.over) == (9, 3, 6)
+
+    await client.post(APPLY, data=form(), headers={**headers, **HTMX})
+    await run_jobs()
+    assert sorted(set(mail.written_to)) == [
+        "aisha.khan@acme.test",
+        "amelia.clarke@acme.test",
+        "chen.wei@acme.test",
+    ]
+    people = {e.email: e for e in await employees(db, owner.org_id)}
+    # Reported as skipped with the reason, not as "over the plan's limit".
+    assert people["admin@acme.test"].apply_status == ApplyStatus.SKIPPED
+    assert "no Gmail mailbox" in people["admin@acme.test"].apply_error
+    assert people["james.okafor@acme.test"].apply_status == ApplyStatus.OVER_LIMIT
+
+
+async def test_a_queued_apply_checks_the_plan_again_when_it_runs(
+    app, db, owner, headers, mail, monkeypatch
+):
+    james = next(e for e in await employees(db, owner.org_id) if e.email.startswith("james"))
+    async with db.session() as session:
+        signature = (
+            await session.execute(select(Signature).where(Signature.org_id == owner.org_id))
+        ).scalar_one()
+        signature.published_design = dict(signature.draft_design)
+        await session.commit()
+        organization = await session.get(Organization, owner.org_id)
+        # Covered when the run is created ...
+        run, targets = await deploy_service.create_deployment(
+            session, organization, DeploymentTrigger.SYNC, employee_ids={james.id}
+        )
+    assert targets == [james.id]
+    # ... and no longer when the job runs (a downgrade in between).
+    monkeypatch.setattr(get_settings(), "free_plan_max_employees", 2)
+
+    outcome = await deploy_service.apply_signature(db, app.state.google, james.id, run.id)
+    assert outcome.status == ApplyStatus.OVER_LIMIT
+    assert james.email not in mail.written_to
+    james = next(e for e in await employees(db, owner.org_id) if e.email.startswith("james"))
+    assert james.apply_status == ApplyStatus.OVER_LIMIT
+    done = (await deployments(db))[-1]
+    assert (done.status, done.skipped, done.succeeded) == (DeploymentStatus.COMPLETED, 1, 0)

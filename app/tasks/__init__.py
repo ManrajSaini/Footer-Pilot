@@ -13,6 +13,8 @@ procrastinate_app = App(
         "app.tasks.system",
         "app.tasks.sync",
         "app.tasks.deploy",
+        "app.tasks.billing",
+        "app.tasks.offboarding",
         "app.tasks.periodic",
     ],
 )

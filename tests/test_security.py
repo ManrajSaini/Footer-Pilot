@@ -2,6 +2,7 @@
 public pages that explain what FooterPilot can access."""
 
 import re
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from app import google, observability
 from app.config import get_settings
 from app.db import Database
 from app.google.base import SCOPE_DIRECTORY, SCOPE_GMAIL_SETTINGS
-from app.main import SESSION_COOKIE, create_app
+from app.main import MAX_REQUEST_BYTES, SESSION_COOKIE, create_app
 from app.models import ClickEvent, LinkKind, TrackedLink
 from app.observability import DATA_COLLECTION, init_sentry
 from app.services.links import new_token
@@ -106,7 +107,7 @@ async def test_signed_in_pages_are_never_cached(client: AsyncClient, db, make_ow
 
 
 @pytest.fixture
-async def production(job_queue, monkeypatch) -> FastAPI:
+async def production(job_queue, monkeypatch) -> AsyncIterator[FastAPI]:
     """The app as it is built when ENV=production (other settings as in tests)."""
     monkeypatch.setattr(get_settings(), "env", "production")
     application = create_app()
@@ -263,13 +264,20 @@ def test_error_reporting_options_are_understood_by_the_sdk():
     assert resolved["stack_frame_variables"] is False
 
 
-async def test_the_worker_heartbeat_logs_a_line(caplog):
+async def test_the_worker_heartbeat_logs_a_line_and_records_the_time(app, db, client, caplog):
     from app.tasks import periodic
+    from app.tasks.context import WorkerContext, set_context
 
     assert periodic.heartbeat.name == "periodic.heartbeat"
-    with caplog.at_level("INFO", logger="app.tasks.periodic"):
-        await periodic.heartbeat(timestamp=1_800_000_000)
+    set_context(WorkerContext(db=db, google=app.state.google, storage=app.state.storage))
+    try:
+        with caplog.at_level("INFO", logger="app.tasks.periodic"):
+            await periodic.heartbeat(timestamp=1_800_000_000)
+    finally:
+        set_context(None)
     assert "worker heartbeat scheduled_for=1800000000" in caplog.text
+    # The time it wrote is what the worker's health check reads.
+    assert (await client.get("/healthz/worker")).status_code == 200
 
 
 # --- Public pages about trust ---------------------------------------------------------
@@ -355,3 +363,55 @@ def test_static_address_changes_with_the_file(tmp_path, monkeypatch):
     assert first != second and second.startswith("/static/site.css?v=")
     # Not built yet: a plain address, so the missing file shows up as a 404.
     assert templating.static_url("missing.css") == "/static/missing.css"
+
+
+# --- Request size ------------------------------------------------------------------------
+
+
+async def test_an_oversized_upload_is_refused_before_anything_is_read(client: AsyncClient):
+    # Nobody is signed in: the refusal comes before the form (and the CSRF token in
+    # it) is parsed, so nothing is written to disk.
+    body = b"x" * (MAX_REQUEST_BYTES + 1)
+    files = {"file": ("huge.png", body, "image/png")}
+    response = await client.post("/app/designer/logo", files=files)
+    assert response.status_code == 413
+
+
+async def test_an_upload_with_no_stated_size_is_cut_off_at_the_limit(client: AsyncClient):
+    megabyte = 1024 * 1024
+    sent = 0
+
+    async def endless_file():
+        nonlocal sent
+        yield (
+            b"--edge\r\n"
+            b'Content-Disposition: form-data; name="file"; filename="huge.png"\r\n'
+            b"Content-Type: image/png\r\n\r\n"
+        )
+        while sent < 3 * MAX_REQUEST_BYTES:
+            sent += megabyte
+            yield b"x" * megabyte
+
+    headers = {"Content-Type": "multipart/form-data; boundary=edge"}
+    response = await client.post("/app/designer/logo", content=endless_file(), headers=headers)
+    assert response.status_code == 413
+    # Reading stopped just past the limit, long before the sender was finished.
+    assert sent <= MAX_REQUEST_BYTES + 2 * megabyte
+
+
+async def test_requests_under_the_limit_are_unaffected(client: AsyncClient):
+    # Larger than an accepted image, smaller than the ceiling: it reaches the app,
+    # which answers as it always did (here: no CSRF token).
+    files = {"file": ("big.png", b"x" * (3 * 1024 * 1024), "image/png")}
+    assert (await client.post("/app/designer/logo", files=files)).status_code == 403
+
+
+async def test_upload_buttons_carry_the_size_limit_for_the_browser_check(
+    client: AsyncClient, db, make_owner
+):
+    headers = sign_in(client, await make_owner("admin@acme.test"))
+    await client.post("/app/designer/start", data={"template": "classic"}, headers=headers)
+    for path in ("/app/designer", "/app/banner"):
+        page = (await client.get(path)).text
+        assert 'data-max-bytes="2097152"' in page and "data-upload" in page, path
+        assert "/static/js/uploads.js?v=" in page, path

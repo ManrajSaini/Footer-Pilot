@@ -13,7 +13,7 @@ from app.services import deploy as deploy_service
 from app.services import employees as employee_service
 from app.services import plans
 from app.services import sync as sync_service
-from app.tasks.deploy import change_exclusion
+from app.tasks.deploy import change_exclusion, remove_changed_signature
 from app.tasks.sync import request_sync
 from app.web.deps import current_org, require_member
 from app.web.templating import templates
@@ -176,4 +176,22 @@ async def set_excluded(
         events += ", employees-changed"
     return templates.TemplateResponse(
         request, "app/_employee_row.html", {"employee": employee}, headers={"HX-Trigger": events}
+    )
+
+
+@router.post("/app/employees/{employee_id}/remove-signature", response_class=HTMLResponse)
+async def remove_changed(
+    request: Request,
+    employee_id: uuid.UUID,
+    organization: Organization = Depends(current_org),
+    session: AsyncSession = Depends(get_session),
+) -> HTMLResponse:
+    """Remove the signature from one excluded person's Gmail although they changed it
+    after FooterPilot set it. The admin confirms this for that person by name."""
+    employee = await remove_changed_signature(session, organization, employee_id)
+    if employee is None:
+        # Not excluded, or not (or no longer) left as it is: nothing to override.
+        raise HTTPException(status_code=409, detail="Nothing to remove")
+    return templates.TemplateResponse(
+        request, "app/_employee_row.html", {"employee": employee, "removing": True}
     )

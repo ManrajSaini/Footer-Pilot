@@ -90,12 +90,22 @@ class BillingGateway(Protocol):
         start_at: datetime | None = None,
         upfront_amount: int = 0,
         upfront_label: str = "",
+        expire_by: datetime | None = None,
     ) -> RemoteSubscription:
         """Create a subscription for `quantity` seats, awaiting the customer's approval.
 
         With no `start_at` the first cycle is charged at approval. With one, billing
         starts then, and only `upfront_amount` (if any) is charged at approval.
+        `expire_by` is the latest moment the customer can still approve it; without
+        one, Razorpay keeps an unpaid subscription payable for 30 years.
+
+        `notes["attempt"]` is how the subscription is found again if this call's
+        answer never arrives (`find_subscription`).
         """
+
+    async def find_subscription(self, attempt: str, since: datetime) -> RemoteSubscription | None:
+        """The subscription that was created with `notes["attempt"] == attempt`, at
+        or after `since`, or None if the provider holds no such subscription."""
 
     async def fetch_subscription(self, subscription_id: str) -> RemoteSubscription:
         """The subscription's current state at the provider."""

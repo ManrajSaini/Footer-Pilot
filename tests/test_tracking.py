@@ -515,3 +515,68 @@ async def test_analytics_and_banner_pages_need_a_connected_organisation(client, 
 async def test_navigation_links_to_the_new_pages(client, live):
     page = (await client.get("/app")).text
     assert 'href="/app/banner"' in page and 'href="/app/analytics"' in page
+
+
+# --- Opting out, and links that must always open ------------------------------------------
+
+
+async def test_links_in_emails_already_sent_stop_being_counted_after_opting_out(
+    client: AsyncClient, db, owner, live, mail, run_jobs
+):
+    # A link as it sits in an email sent while click counting was on.
+    token, short_id = TRACKED.search(mail.signature("admin@acme.test")).groups()
+    old_link = f"/c/{token}?e={short_id}"
+    assert (await client.get(old_link, headers=BROWSER)).status_code == 302
+    assert len(await rows(db, ClickEvent)) == 1
+
+    await client.post("/app/settings", data={"daily_enforce": "1"}, headers=live)
+    await run_jobs()
+
+    # It still opens the destination, and nothing more is recorded.
+    response = await client.get(old_link, headers=BROWSER)
+    assert response.status_code == 302 and response.headers["location"] == "https://acme.test"
+    assert len(await rows(db, ClickEvent)) == 1
+
+    # Switched back on, the same link is counted again.
+    await client.post(
+        "/app/settings", data={"daily_enforce": "1", "tracking_enabled": "1"}, headers=live
+    )
+    await run_jobs()
+    assert (await client.get(old_link, headers=BROWSER)).status_code == 302
+    assert len(await rows(db, ClickEvent)) == 2
+
+
+async def test_a_link_still_opens_when_the_click_cannot_be_stored(
+    client: AsyncClient, db, owner, live, mail, monkeypatch, caplog
+):
+    token, short_id = TRACKED.search(mail.signature("admin@acme.test")).groups()
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("the click table is unavailable")
+
+    monkeypatch.setattr("app.services.links.record_click", broken)
+    response = await client.get(f"/c/{token}?e={short_id}", headers=BROWSER)
+    assert response.status_code == 302 and response.headers["location"] == "https://acme.test"
+    assert "click not recorded" in caplog.text
+    assert await rows(db, ClickEvent) == []
+
+
+async def test_request_log_has_the_path_but_never_the_query_string(
+    client: AsyncClient, db, owner, live, mail, caplog
+):
+    token, short_id = TRACKED.search(mail.signature("admin@acme.test")).groups()
+    with caplog.at_level("INFO", logger="app.access"):
+        await client.get(f"/c/{token}?e={short_id}", headers=BROWSER)
+        await client.get("/auth/google/callback?code=secret-code&state=secret-state")
+        await client.get("/app/employees?q=someone-searched-for")
+        await client.get("/static/favicon.svg")
+        await client.get("/healthz")
+    lines = [record.getMessage() for record in caplog.records if record.name == "app.access"]
+    assert [line.rsplit(" ", 1)[0] for line in lines] == [
+        f"GET /c/{token} 302",
+        "GET /auth/google/callback 400",
+        "GET /app/employees 200",
+    ]
+    logged = "\n".join(lines)
+    for private in (short_id, "secret-code", "secret-state", "someone-searched-for", "?"):
+        assert private not in logged

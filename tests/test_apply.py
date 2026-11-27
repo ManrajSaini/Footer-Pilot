@@ -83,8 +83,8 @@ async def test_designer_offers_both_ways_to_apply(client: AsyncClient, designing
     assert 'hx-post="/app/designer/apply-test"' in page
     assert 'hx-post="/app/designer/apply"' in page
     # The confirmation states how many mailboxes will change.
-    assert f"Apply to {ELIGIBLE} employees" in page
-    assert re.search(rf"<strong[^>]*>{ELIGIBLE} employees</strong>", page)
+    assert f"Apply to {WITH_MAILBOX} employees" in page
+    assert re.search(rf"<strong[^>]*>{WITH_MAILBOX} employees</strong>", page)
     assert "cannot be brought back" in page
 
 
@@ -667,16 +667,22 @@ async def test_signature_that_cannot_be_removed_is_reported(
 
 
 async def test_removal_is_retried_after_a_temporary_error(db, owner, mail, designing, client):
-    from app.services.deploy import clear_signature
-    from tests.fakes import ScriptedDirectory, gateways
+    from app.services.deploy import clear_signature, signature_hash
+
+    async def company_signature_in_place() -> None:
+        """As if a deployment had written `ours` to the mailbox, and they were then excluded."""
+        ours = "<p>the company signature</p>"
+        mail.content[james.email] = ours
+        async with db.session() as session:
+            row = await session.get(Employee, james.id)
+            row.applied_hash, row.apply_status, row.excluded = "abc", ApplyStatus.APPLIED, True
+            row.mailbox_hash = signature_hash(ours)
+            await session.commit()
 
     await apply_everyone(client, designing)
     james = await employee(db, "james.okafor@acme.test")
-    async with db.session() as session:  # as if the deployment had reached them
-        row = await session.get(Employee, james.id)
-        row.applied_hash, row.apply_status, row.excluded = "abc", ApplyStatus.APPLIED, True
-        await session.commit()
-    google = gateways(ScriptedDirectory(), mail)
+    google = client._transport.app.state.google
+    await company_signature_in_place()
 
     mail.fail[james.email] = [RetryableError("HTTP 429"), None]
     with pytest.raises(RetryableError):  # the queue will try again
@@ -686,10 +692,7 @@ async def test_removal_is_retried_after_a_temporary_error(db, owner, mail, desig
     assert mail.signature(james.email) == ""
 
     # On the last try a temporary error is recorded instead of raised.
-    async with db.session() as session:
-        row = await session.get(Employee, james.id)
-        row.applied_hash, row.apply_status = "abc", ApplyStatus.APPLIED
-        await session.commit()
+    await company_signature_in_place()
     mail.fail[james.email] = RetryableError("HTTP 503")
     assert await clear_signature(db, google, james.id, final_attempt=True) is False
     assert (await employee(db, james.email)).apply_status == ApplyStatus.FAILED

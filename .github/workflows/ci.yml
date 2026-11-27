@@ -1,0 +1,40 @@
+# Runs on every push to main and on pull requests: lint, formatting, and the whole test
+# suite against a real Postgres 17, including one job through the real job queue
+# (tests/test_queue_real.py). Not run yet at the time of writing: check the first run.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: footerpilot
+          POSTGRES_PASSWORD: footerpilot
+          # The tests erase their database, and refuse any whose name does not end in _test.
+          POSTGRES_DB: footerpilot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U footerpilot -d footerpilot_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check .
+      - name: Formatting
+        run: uv run ruff format --check .
+      - name: Tests
+        run: uv run pytest -q

@@ -7,12 +7,44 @@
 <section class="mx-auto max-w-6xl px-4 py-24 sm:px-6">
   <div class="max-w-xl">
     <h1 class="text-3xl font-bold tracking-tight">Your company is already set up</h1>
+    {% if owner_email and owner_email == user.email %}
+    {# This address set FooterPilot up, but as a different Google account. #}
+    <p class="mt-4 text-slate-600">
+      FooterPilot was set up for your company with the address
+      <strong class="text-slate-800">{{ owner_email }}</strong>, by a different Google account
+      than the one you are signed in with now. It keeps running as before. To manage
+      it, a super admin of your Google Workspace needs to take over below.
+    </p>
+    {% else %}
     <p class="mt-4 text-slate-600">
       FooterPilot is managed for your company by
       {% if owner_email %}<strong class="text-slate-800">{{ owner_email }}</strong>{% else %}another administrator{% endif %}.
       Please contact them if you need a change to your signature.
     </p>
+    {% endif %}
     <p class="mt-2 text-sm text-slate-500">You are signed in as {{ user.email }}.</p>
+
+    <div class="mt-10 rounded-xl border border-slate-200 bg-white p-6">
+      <h2 class="text-lg font-semibold">Has that person left, or do you need to take over?</h2>
+      <p class="mt-2 text-sm leading-6 text-slate-600">
+        A super admin of your Google Workspace can take over FooterPilot for the
+        company. We check with Google that you are one. The person above then loses
+        access, and nothing else changes: the signature, the banner and the plan
+        stay as they are.
+      </p>
+      {% if error %}
+      <div class="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900" role="alert">
+        <p class="font-semibold">{{ error[0] }}</p>
+        <p class="mt-1">{{ error[1] }}</p>
+      </div>
+      {% endif %}
+      <form method="post" action="/app/setup/take-over" class="mt-4">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+          I am a super admin: take over
+        </button>
+      </form>
+    </div>
   </div>
 </section>
 {% endblock %}

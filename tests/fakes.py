@@ -34,6 +34,7 @@ class ScriptedDirectory:
         self.error: Exception | None = None
         self.asked_as: list[str] = []
         self.photo_requests: list[str] = []
+        self.lookups: list[str] = []
 
     def replace(self, user_id: str, **changes) -> None:
         from dataclasses import replace
@@ -51,6 +52,12 @@ class ScriptedDirectory:
         if self.error is not None:
             raise self.error
         return list(self.users)
+
+    async def find_user_id(self, admin_email: str, email: str) -> str | None:
+        self.lookups.append(email)
+        if self.error is not None:
+            raise self.error
+        return next((u.id for u in self.users if u.email.lower() == email.lower()), None)
 
     async def get_photo(self, admin_email: str, user_id: str) -> DirectoryPhoto | None:
         self.photo_requests.append(user_id)
@@ -70,13 +77,22 @@ class ScriptedGmail:
     def __init__(self) -> None:
         self.writes: list[tuple[str, str]] = []
         self.fail: dict[str, Exception | list[Exception | None]] = {}
+        # An exception to raise when this address's signature is read.
+        self.fail_reading: dict[str, Exception] = {}
+        self.reads: list[str] = []
+        self.edits: dict[str, str] = {}
+        # What each mailbox holds, whatever happens to the `writes` log.
+        self.content: dict[str, str] = {}
 
     @property
     def written_to(self) -> list[str]:
         return [email for email, _ in self.writes]
 
     def signature(self, email: str) -> str | None:
-        """What the mailbox holds now: the last thing written to it."""
+        """What the mailbox holds now: the last thing written to it, by us or (with
+        `edit`) by the person themselves."""
+        if email in self.edits:
+            return self.edits[email]
         return next((html for address, html in reversed(self.writes) if address == email), None)
 
     async def verify_access(self, email: str) -> None:
@@ -88,7 +104,19 @@ class ScriptedGmail:
             planned = planned.pop(0) if planned else None
         if planned is not None:
             raise planned
+        self.edits.pop(email, None)
+        self.content[email] = html
         self.writes.append((email, html))
+
+    async def get_signature(self, email: str) -> str:
+        self.reads.append(email)
+        if email in self.fail_reading:
+            raise self.fail_reading[email]
+        return self.edits.get(email, self.content.get(email, ""))
+
+    def edit(self, email: str, html: str) -> None:
+        """The person changes their own signature in Gmail. Not a write of ours."""
+        self.edits[email] = html
 
 
 def gateways(directory: ScriptedDirectory, gmail: ScriptedGmail | None = None) -> GoogleGateways:

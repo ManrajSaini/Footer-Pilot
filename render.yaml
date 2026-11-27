@@ -1,15 +1,17 @@
 # Render Blueprint: one Docker image, run as a web service and as a worker, plus Postgres.
 # How to use it, and what to check on the first deploy: README.md, "Deploying to Render".
 #
-# Instance sizes (`plan`) are left out on purpose, so Render applies its smallest paid
-# size to each; change them in the Render dashboard. Background workers and the
-# pre-deploy command are not available on Render's free tier.
+# Instance sizes (`plan`) are the smallest paid ones. Raise them in this file or in
+# the Render dashboard. Background workers and the pre-deploy command are not
+# available on Render's free tier, and a free database is deleted after 30 days and
+# has no backups, so `free` must not be used for any of the three.
 #
 # Values marked `sync: false` are secrets or site-specific. Render asks for them when
 # the Blueprint is first applied; they are never stored in this file.
 
 databases:
   - name: footerpilot-db
+    plan: 0.1c-256mb # smallest paid plan: kept, backed up, point-in-time recovery
     region: singapore
     postgresMajorVersion: "17"
     ipAllowList: [] # reachable only from the services below, not from the internet
@@ -18,6 +20,7 @@ services:
   - type: web
     name: footerpilot-web
     runtime: docker
+    plan: 0.5c-512mb
     region: singapore # same region as the database, so they talk over the private network
     dockerfilePath: ./Dockerfile
     healthCheckPath: /healthz
@@ -71,6 +74,11 @@ services:
         sync: false
       - key: FREE_PLAN_MAX_EMPLOYEES
         value: "5"
+      # Customers changing their own number of seats (the running subscription is
+      # cancelled first, so there are never two). Off until one change has been seen
+      # through on staging (README, "Changing the number of seats").
+      - key: SEAT_CHANGES_ENABLED
+        value: "false"
       - key: PRICE_DISPLAY
         sync: false
       - key: SETUP_CALL_URL
@@ -86,6 +94,7 @@ services:
   - type: worker
     name: footerpilot-worker
     runtime: docker
+    plan: 0.5c-512mb
     region: singapore
     dockerfilePath: ./Dockerfile
     dockerCommand: python -m app.cli worker
@@ -179,6 +188,11 @@ services:
           envVarKey: RAZORPAY_PLAN_ID
       - key: FREE_PLAN_MAX_EMPLOYEES
         value: "5"
+      # Customers changing their own number of seats (the running subscription is
+      # cancelled first, so there are never two). Off until one change has been seen
+      # through on staging (README, "Changing the number of seats").
+      - key: SEAT_CHANGES_ENABLED
+        value: "false"
       # Entered here as well (it may be left empty), so job failures are reported too.
       - key: SENTRY_DSN
         sync: false

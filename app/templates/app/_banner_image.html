@@ -1,6 +1,6 @@
 {# The image part of the banner form. Replaced whole after an upload; the hidden field
    carries the chosen image into the preview and into Activate. #}
-<div id="banner-image-section">
+<div id="banner-image-section" data-upload>
   <input type="hidden" name="banner_asset_id" value="{{ asset.id if asset else '' }}">
   {% if asset %}
   <img src="{{ asset.url }}" alt="The uploaded banner" width="{{ [asset.width, 600] | min }}"
@@ -14,6 +14,7 @@
     {{ "Choose another image" if asset else "Upload image" }}
     {# The file is sent on its own to the upload endpoint, never with the form. #}
     <input type="file" name="file" accept="image/png,image/jpeg,image/gif" class="sr-only"
+           data-max-bytes="{{ max_upload_bytes }}"
            hx-post="/app/banner/image" hx-encoding="multipart/form-data" hx-trigger="change"
            hx-target="#banner-image-section" hx-swap="outerHTML" hx-sync="this:replace">
   </label>

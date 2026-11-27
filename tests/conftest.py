@@ -12,6 +12,14 @@ TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
     "postgresql://footerpilot:footerpilot@127.0.0.1:5432/footerpilot_test",
 )
+# The test run drops every table in this database. Refuse anything that is not
+# plainly a test database, so a mistyped or copied address can never wipe real data.
+_database_name = TEST_DATABASE_URL.rsplit("/", 1)[-1].split("?", 1)[0]
+if not _database_name.endswith("_test"):
+    raise RuntimeError(
+        f"TEST_DATABASE_URL points at the database {_database_name!r}. Tests erase their "
+        "database, so its name must end with '_test'."
+    )
 os.environ.update(
     {
         "ENV": "dev",
@@ -32,6 +40,8 @@ os.environ.update(
         # High enough that the fake directory's dozen people all fit. Tests of the
         # free plan's limit lower it for themselves.
         "FREE_PLAN_MAX_EMPLOYEES": "50",
+        # On, so the seat-change flow is tested. Tests of the switch turn it off.
+        "SEAT_CHANGES_ENABLED": "true",
         "PRICE_DISPLAY": "$1 per user per month",
         "SETUP_CALL_URL": "https://example.com/book-a-call",
         # Empty, so that nothing from a developer's .env reaches a page under test,
@@ -58,7 +68,7 @@ import tempfile  # noqa: E402
 MEDIA_ROOT = tempfile.mkdtemp(prefix="footerpilot-test-media-")
 os.environ["MEDIA_ROOT"] = MEDIA_ROOT
 
-from collections.abc import AsyncIterator, Awaitable, Callable  # noqa: E402
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -72,6 +82,7 @@ from sqlalchemy import text  # noqa: E402
 
 from alembic import command  # noqa: E402
 from app.db import Database  # noqa: E402
+from app.google.fake import fake_customer_id  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.models import Base, Organization, OrgStatus, User  # noqa: E402
 from app.runtime import new_event_loop  # noqa: E402
@@ -120,7 +131,7 @@ def schema(require_db) -> None:
 
 
 @pytest.fixture
-def job_queue(monkeypatch) -> InMemoryConnector:
+def job_queue(monkeypatch) -> Iterator[InMemoryConnector]:
     """Replace the Postgres job queue with an in-memory one for the test.
 
     Scheduled jobs are switched off as well. A worker that starts within ten minutes
@@ -186,8 +197,10 @@ def make_owner(db: Database, make_user: MakeUser) -> MakeUser:
         async with db.session() as session:
             organization = await session.get(Organization, user.org_id)
             organization.owner_user_id = user.id
+            organization.owner_google_sub = user.google_sub
             organization.status = OrgStatus.CONNECTED
-            organization.google_customer_id = "C-test"
+            # What the fake Google reports for this domain, as a real connection stores.
+            organization.google_customer_id = fake_customer_id(email)
             organization.connected_at = datetime.now(UTC)
             await session.commit()
         async with db.session() as session:

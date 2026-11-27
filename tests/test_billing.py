@@ -4,6 +4,7 @@ Razorpay is never contacted. The app runs with its fake gateway, and webhook req
 are built and signed here the way Razorpay signs them.
 """
 
+import asyncio
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -36,6 +37,7 @@ from app.db import Database
 from app.models import (
     ApplyStatus,
     BillingEvent,
+    CheckoutAttempt,
     Deployment,
     DeploymentTrigger,
     Employee,
@@ -44,12 +46,13 @@ from app.models import (
     Subscription,
 )
 from app.services import billing as billing_service
-from app.services import plans
+from app.services import offboarding, plans
 from app.services.sync import sync_org
+from app.tasks import billing as billing_tasks
 from app.tasks.billing import reconcile_all
 from app.tasks.sync import request_sync
 from tests.fakes import ScriptedDirectory, ScriptedGmail, gateways, person
-from tests.helpers import HTMX, form, sign_in
+from tests.helpers import HTMX, form, run_queue, sign_in
 
 APPLY = "/app/designer/apply"
 WEBHOOK = "/webhooks/razorpay"
@@ -211,7 +214,11 @@ async def deliver(client: AsyncClient, body: bytes, *, event_id: str | None = ""
     }
     if event_id is not None:
         request_headers["X-Razorpay-Event-Id"] = event_id or f"evt_{abs(hash(body))}"
-    return await client.post(WEBHOOK, content=body, headers=request_headers)
+    response = await client.post(WEBHOOK, content=body, headers=request_headers)
+    # The webhook only stores the event; the worker applies it. Here that happens
+    # straight away (mailbox jobs stay queued until the test runs them).
+    await run_queue(client, "billing")
+    return response
 
 
 async def checkout(client: AsyncClient, db: Database, headers, seats: int = 7) -> str:
@@ -247,7 +254,59 @@ async def change_seats(
         current_start=None,
         current_end=None,
     )
-    assert (await deliver(client, body)).json() == {"status": "applied"}
+    assert (await deliver(client, body)).json() == {"status": "queued"}
+    await run_jobs()
+    return sub_id
+
+
+def open_at_razorpay(billing) -> list[str]:
+    """The subscriptions "Razorpay" holds that have not ended: could be paid or charged."""
+    return [
+        sub_id
+        for sub_id, remote in billing.subscriptions.items()
+        if remote.status not in billing_service.ENDED
+    ]
+
+
+async def stray_attempt(db: Database, billing, org_id, seats: int) -> str:
+    """A second subscription beside the running one, waiting for payment and due to
+    start at the renewal. The app no longer creates this (it cancels the running one
+    first); an earlier version did, and the code that copes with it is still there."""
+    remote = await billing.create_subscription(
+        quantity=seats, notes={"org_id": str(org_id)}, start_at=RENEWAL
+    )
+    async with db.session() as session:
+        session.add(
+            Subscription(
+                org_id=org_id,
+                razorpay_subscription_id=remote.id,
+                razorpay_plan_id=remote.plan_id,
+                status=remote.status,
+                quantity=seats,
+                starts_at=RENEWAL,
+                upfront_amount=0,
+                currency="INR",
+            )
+        )
+        await session.commit()
+    return remote.id
+
+
+async def stray_second_subscription(
+    client: AsyncClient, db: Database, billing, run_jobs, org_id, seats: int
+) -> str:
+    """As `stray_attempt`, and then approved: Razorpay reports it as authorised."""
+    sub_id = await stray_attempt(db, billing, org_id, seats)
+    body = event_body(
+        "subscription.authenticated",
+        sub_id,
+        "authenticated",
+        at=T0 + 1000,
+        quantity=seats,
+        current_start=None,
+        current_end=None,
+    )
+    assert (await deliver(client, body)).json() == {"status": "queued"}
     await run_jobs()
     return sub_id
 
@@ -482,12 +541,15 @@ async def test_buying_seats_creates_a_subscription_that_starts_now(
     assert (organization.plan, organization.paid_seats) == (Plan.FREE, None)
 
 
-async def test_an_earlier_unpaid_attempt_is_dropped(client, db, owner, billing, headers):
+async def test_an_earlier_unpaid_attempt_is_cancelled(client, db, owner, billing, headers):
     first = await checkout(client, db, headers, 7)
     second = await checkout(client, db, headers, 9)
     assert second != first
-    (row,) = await subscriptions(db)
-    assert (row.razorpay_subscription_id, row.quantity) == (second, 9)
+    # Cancelled at Razorpay, so its payment window can no longer be used. The row is
+    # kept as the record of it.
+    dropped, row = await subscriptions(db)
+    assert (dropped.razorpay_subscription_id, dropped.status) == (first, "cancelled")
+    assert (row.razorpay_subscription_id, row.quantity, row.status) == (second, 9, "created")
     assert billing.cancellations == [(first, False)]
 
 
@@ -711,6 +773,10 @@ async def test_adding_seats_charges_a_full_month_for_them_and_covers_them_at_onc
     assert "Today: ₹198" in text and "for the 2 extra seats, at ₹99 each" in text
     assert "full month's price however many days are left" in text
     assert f"From {RENEWAL_TEXT}: ₹693 per month" in text
+    # Said before anything happens: continuing cancels the running subscription.
+    assert "your current subscription is cancelled at the payment provider" in text
+    assert "If you do not complete the payment, your plan ends on that date" in text
+    assert billing.cancellations == []
 
     response = await client.post("/app/billing/subscribe", data={"seats": "7"}, headers=live)
     assert "Simulated checkout" in response.text and "₹198" in response.text
@@ -723,12 +789,19 @@ async def test_adding_seats_charges_a_full_month_for_them_and_covers_them_at_onc
         RENEWAL,
         19800,
     )
-    # Until the payment goes through, nothing changes.
-    assert (await organisation(db, owner.org_id)).paid_seats == 5
-    assert billing.cancellations == []
+    # The running subscription was cancelled at Razorpay before the new one was
+    # created, so the two never exist side by side. The month already paid for is
+    # kept here, and until the payment goes through the seats are what they were.
+    assert billing.cancellations == [(old, False)]
+    assert open_at_razorpay(billing) == [new]
+    old_row = await row_for(db, old)
+    assert (old_row.status, old_row.paid_through) == ("cancelled", RENEWAL)
+    organization = await organisation(db, owner.org_id)
+    assert (organization.plan, organization.paid_seats) == (Plan.PAID, 5)
 
     await change_seats(client, db, live, run_jobs, 7)  # drops that attempt and pays a new one
-    old_row, new_row = await subscriptions(db)
+    old_row, dropped, new_row = await subscriptions(db)
+    assert dropped.status == "cancelled"
     new = new_row.razorpay_subscription_id
 
     assert (await organisation(db, owner.org_id)).paid_seats == 7
@@ -750,11 +823,11 @@ async def test_adding_seats_charges_a_full_month_for_them_and_covers_them_at_onc
     page = await read(client, "/app/billing")
     assert "Your change is in place" in page and f"7 seats from {RENEWAL_TEXT}" in page
     assert "5 seats at ₹99 each" in page  # still the amount billed this month
-    assert "You cancelled the paid plan" not in page
+    assert "Your paid plan is cancelled" not in page
 
     # The renewal: one subscription, seven seats, one charge a month from here on.
     await end_cycle(client, db, billing, run_jobs, new, 7)
-    old_row, new_row = await subscriptions(db)
+    old_row, _, new_row = await subscriptions(db)
     assert (old_row.status, old_row.paid_through, new_row.status) == ("cancelled", None, "active")
     organization = await organisation(db, owner.org_id)
     assert (organization.plan, organization.paid_seats) == (Plan.PAID, 7)
@@ -819,17 +892,116 @@ async def test_a_second_change_replaces_the_first(client, db, owner, billing, li
     assert (await organisation(db, owner.org_id)).paid_seats == 10
 
 
-async def test_a_change_that_is_never_paid_changes_nothing(
+async def test_a_change_that_is_never_paid_leaves_the_plan_to_end_with_the_paid_month(
+    client, db, owner, billing, live, run_jobs
+):
+    """The price of never having two subscriptions: the running one is cancelled
+    before the new one is paid for, so walking away from the payment leaves the
+    plan cancelled. The page says so, and buying again carries on."""
+    old = await go_paid(client, db, live, run_jobs, seats=5)
+    attempt = await checkout(client, db, live, 9)  # the payment window is closed without paying
+
+    organization = await organisation(db, owner.org_id)
+    assert (organization.plan, organization.paid_seats) == (Plan.PAID, 5)  # paid for, kept
+    assert billing.cancellations == [(old, False)]
+    row = await row_for(db, old)
+    assert (row.status, row.paid_through) == ("cancelled", RENEWAL)
+    page = await read(client, "/app/billing")
+    assert "Your change is in place" not in page
+    assert "cancelled to make way for the change of seats you started" in page
+    assert "A payment was started and not finished" in page and RENEWAL_TEXT in page
+
+    # Giving the change up: the plan simply ends with the month paid for.
+    await client.post("/app/billing/cancel", headers=live)
+    assert (await row_for(db, attempt)).status == "cancelled"
+    assert open_at_razorpay(billing) == []
+    page = await read(client, "/app/billing")
+    assert "Your paid plan is cancelled" in page and "Paid plan ends" in page
+
+    # Or carrying on after all: buying again, with nothing left to cancel first.
+    quote = await client.post("/app/billing/quote", data={"seats": "9"}, headers=live)
+    assert "your current subscription is cancelled" not in squash(quote.text)
+    new = await change_seats(client, db, live, run_jobs, 9)
+    assert open_at_razorpay(billing) == [new]
+    organization = await organisation(db, owner.org_id)
+    assert (organization.plan, organization.paid_seats) == (Plan.PAID, 9)
+    assert "Your change is in place" in await read(client, "/app/billing")
+
+
+async def test_a_change_of_seats_never_leaves_two_subscriptions_open(
     client, db, owner, billing, live, run_jobs
 ):
     old = await go_paid(client, db, live, run_jobs, seats=5)
-    await checkout(client, db, live, 9)  # the payment window is closed without paying
+    assert open_at_razorpay(billing) == [old]
 
-    assert (await organisation(db, owner.org_id)).paid_seats == 5
-    assert billing.cancellations == []
+    first = await change_seats(client, db, live, run_jobs, 7)
+    assert open_at_razorpay(billing) == [first]
+    # A second change, while the first is approved and waiting for the renewal.
+    second = await change_seats(client, db, live, run_jobs, 6)
+    assert open_at_razorpay(billing) == [second]
+    # The seven seats were paid for this month and stay covered until it ends.
+    assert (await organisation(db, owner.org_id)).paid_seats == 7
+
+    await end_cycle(client, db, billing, run_jobs, second, 6)
+    assert open_at_razorpay(billing) == [second]
+    organization = await organisation(db, owner.org_id)
+    assert (organization.plan, organization.paid_seats) == (Plan.PAID, 6)
+
+
+async def test_no_change_of_seats_while_the_running_subscription_cannot_be_cancelled(
+    client, db, owner, billing, live, run_jobs
+):
+    old = await go_paid(client, db, live, run_jobs, seats=5)
+    created = len(billing.created)
+
+    async def unreachable(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    billing.cancel_subscription = unreachable
+    response = await client.post("/app/billing/subscribe", data={"seats": "7"}, headers=live)
+    assert "Simulated checkout" not in response.text and 'role="alert"' in response.text
+
+    # Nothing new exists, and nothing has changed.
+    assert len(billing.created) == created and open_at_razorpay(billing) == [old]
+    row = await row_for(db, old)
+    assert (row.status, row.paid_through) == ("active", None)
+    assert [sub.razorpay_subscription_id for sub in await subscriptions(db)] == [old]
+    assert "Your paid plan is cancelled" not in await read(client, "/app/billing")
+
+
+async def test_if_the_new_subscription_cannot_be_created_the_cancellation_is_on_record(
+    client, db, owner, billing, live, run_jobs
+):
+    """Razorpay cancels the running subscription and then fails. Our record must say
+    what Razorpay now holds, and keep the month that was paid for."""
+    old = await go_paid(client, db, live, run_jobs, seats=5)
+    genuine = billing.create_subscription
+
+    async def unreachable(**options):
+        raise BillingUnavailable("down")
+
+    billing.create_subscription = unreachable
+    response = await client.post("/app/billing/subscribe", data={"seats": "7"}, headers=live)
+    assert 'role="alert"' in response.text
+    assert open_at_razorpay(billing) == []
+
+    row = await row_for(db, old)
+    assert (row.status, row.paid_through) == ("cancelled", RENEWAL)
+    organization = await organisation(db, owner.org_id)
+    assert (organization.plan, organization.paid_seats) == (Plan.PAID, 5)
     page = await read(client, "/app/billing")
-    assert "Your change is in place" not in page and "5 seats at ₹99 each" in page
-    assert (await row_for(db, old)).status == "active"
+    assert "Your paid plan is cancelled" in page and RENEWAL_TEXT in page
+    # The daily check finds nothing to correct.
+    assert await reconcile_all(db, billing) == {"unchanged": 1}
+    assert (await organisation(db, owner.org_id)).plan == Plan.PAID
+
+    billing.create_subscription = genuine
+    # Whether Razorpay created anything is asked first. For the first minute after
+    # the failed request, "nothing" is not enough to go on.
+    await age_attempts(db)
+    new = await change_seats(client, db, live, run_jobs, 7)
+    assert open_at_razorpay(billing) == [new]
+    assert (await organisation(db, owner.org_id)).paid_seats == 7
 
 
 async def test_seat_changes_that_cannot_be_made_say_why(client, db, owner, live, run_jobs):
@@ -855,9 +1027,11 @@ async def test_seat_changes_that_cannot_be_made_say_why(client, db, owner, live,
     assert len(await subscriptions(db)) == 1
 
 
-async def test_retiring_the_old_subscription_is_retried_by_the_daily_check(
+async def test_a_second_live_subscription_is_retired_by_the_daily_check(
     client, db, owner, billing, live, run_jobs
 ):
+    """Two live subscriptions cannot come about through the app any more. If they
+    exist all the same, the older one is cancelled as soon as Razorpay allows."""
     old = await go_paid(client, db, live, run_jobs, seats=5)
     genuine = billing.cancel_subscription
 
@@ -865,15 +1039,13 @@ async def test_retiring_the_old_subscription_is_retried_by_the_daily_check(
         raise BillingUnavailable("down")
 
     billing.cancel_subscription = unreachable
-    new = await change_seats(client, db, live, run_jobs, 7)
-    # The seats are paid for and covered even though the old one could not be stopped.
-    assert (await organisation(db, owner.org_id)).paid_seats == 7
+    new = await stray_second_subscription(client, db, billing, run_jobs, owner.org_id, 7)
     assert (await row_for(db, old)).status == "active"
 
     billing.cancel_subscription = genuine
     billing.put(RemoteSubscription(old, PLAN, "active", 5, RENEWAL, RENEWAL))
     billing.put(RemoteSubscription(new, PLAN, "authenticated", 7))
-    assert await reconcile_all(db, billing) == {"unchanged": 1}
+    await reconcile_all(db, billing)
     assert billing.cancellations == [(old, False)]
     row = await row_for(db, old)
     assert (row.status, row.paid_through) == ("cancelled", RENEWAL)
@@ -936,7 +1108,7 @@ async def test_webhook_needs_no_session_or_csrf_token(client, db, owner, headers
     sub_id = await checkout(client, db, headers)
     client.cookies.clear()
     response = await deliver(client, event_body("subscription.activated", sub_id, "active"))
-    assert response.status_code == 200 and response.json() == {"status": "applied"}
+    assert response.status_code == 200 and response.json() == {"status": "queued"}
     assert "set-cookie" not in response.headers
 
 
@@ -946,7 +1118,7 @@ async def test_a_replayed_event_is_processed_once(client, db, owner, mail, live,
 
     first = await deliver(client, body, event_id="evt_same")
     again = await deliver(client, body, event_id="evt_same")
-    assert (first.json(), again.json()) == ({"status": "applied"}, {"status": "duplicate"})
+    assert (first.json(), again.json()) == ({"status": "queued"}, {"status": "duplicate"})
     assert again.status_code == 200  # a 2xx stops Razorpay retrying
 
     (event,) = await rows(db, BillingEvent)
@@ -959,10 +1131,10 @@ async def test_a_replayed_event_is_processed_once(client, db, owner, mail, live,
 async def test_events_without_an_id_are_told_apart_by_their_body(client, db, owner, headers):
     sub_id = await checkout(client, db, headers)
     body = event_body("subscription.activated", sub_id, "active")
-    assert (await deliver(client, body, event_id=None)).json() == {"status": "applied"}
+    assert (await deliver(client, body, event_id=None)).json() == {"status": "queued"}
     assert (await deliver(client, body, event_id=None)).json() == {"status": "duplicate"}
     later = event_body("subscription.charged", sub_id, "active", at=T0 + 5)
-    assert (await deliver(client, later, event_id=None)).json() == {"status": "applied"}
+    assert (await deliver(client, later, event_id=None)).json() == {"status": "queued"}
 
 
 async def test_an_older_event_does_not_undo_a_newer_one(client, db, owner, headers):
@@ -994,7 +1166,7 @@ async def test_events_that_are_not_ours_are_acknowledged_and_ignored(client, db,
         {"event": "subscription.activated", "payload": {"subscription": {"entity": {"id": 5}}}}
     ).encode()
     odd = await deliver(client, broken)
-    assert [r.json() for r in (unknown, other, odd)] == [{"status": "ignored"}] * 3
+    assert [r.json() for r in (unknown, other, odd)] == [{"status": "queued"}] * 3
     assert (await organisation(db, owner.org_id)).plan == Plan.FREE
     assert len(await rows(db, BillingEvent)) == 3
 
@@ -1038,13 +1210,48 @@ async def test_buying_again_after_a_halt_stops_the_old_subscription(
     old = await go_paid(client, db, live, run_jobs)
     await deliver(client, event_body("subscription.halted", old, "halted", at=T0 + 50))
 
+    # A halted subscription can still be revived and charged, and it gives no plan.
+    # So it is closed, with Razorpay's confirmation, before a new one is even created.
     new = await checkout(client, db, live, 7)
-    assert billing.cancellations == []  # nothing is stopped until the new one is paid
-    body = event_body("subscription.activated", new, "active", at=T0 + 60)
-    assert (await deliver(client, body)).json() == {"status": "applied"}
-    # A halted subscription can still be revived and charged, so it is cancelled now.
     assert billing.cancellations == [(old, False)]
+    assert (await row_for(db, old)).status == "cancelled"
+    body = event_body("subscription.activated", new, "active", at=T0 + 60)
+    assert (await deliver(client, body)).json() == {"status": "queued"}
+    assert billing.cancellations == [(old, False)]  # nothing more to stop
     assert (await organisation(db, owner.org_id)).plan == Plan.PAID
+
+
+@pytest.mark.parametrize("state", ["halted", "paused"])
+async def test_no_fresh_purchase_while_an_older_subscription_cannot_be_closed(
+    client, db, owner, billing, live, run_jobs, seat_changes_off, state
+):
+    """Also with seat changes switched off: this is a first purchase as far as the
+    plan goes, but Razorpay still holds a subscription it could start again."""
+    old = await go_paid(client, db, live, run_jobs)
+    await deliver(client, event_body(f"subscription.{state}", old, state, at=T0 + 50))
+    assert (await organisation(db, owner.org_id)).plan == Plan.FREE
+    created = len(billing.created)
+
+    genuine = billing.cancel_subscription
+
+    async def unreachable(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    billing.cancel_subscription = unreachable
+    response = await client.post("/app/billing/subscribe", data={"seats": 7}, headers=live)
+    assert "Simulated checkout" not in response.text and 'role="alert"' in response.text
+    assert len(billing.created) == created  # nothing new at Razorpay
+    assert [row.razorpay_subscription_id for row in await subscriptions(db)] == [old]
+    assert (await row_for(db, old)).status == state
+
+    # Once Razorpay confirms the old one is closed, the purchase goes ahead.
+    billing.cancel_subscription = genuine
+    new = await checkout(client, db, live, 7)
+    assert billing.cancellations == [(old, False)]
+    assert {row.razorpay_subscription_id: row.status for row in await subscriptions(db)} == {
+        old: "cancelled",
+        new: "created",
+    }
 
 
 # --- Cancelling -----------------------------------------------------------------------
@@ -1068,7 +1275,7 @@ async def test_cancelling_keeps_the_plan_until_the_cycle_ends(
     await run_jobs()
     assert mail.writes == []
     page = await read(client, "/app/billing")
-    assert "You cancelled the paid plan" in page and "Paid plan ends" in page
+    assert "Your paid plan is cancelled" in page and "Paid plan ends" in page
     assert 'hx-post="/app/billing/cancel"' not in page  # nothing left to cancel
 
     # The paid month runs out.
@@ -1098,7 +1305,7 @@ async def test_cancelling_also_drops_a_seat_change_but_keeps_the_seats_paid_for(
     # The two extra seats were paid for this month, so they stay until it ends.
     organization = await organisation(db, owner.org_id)
     assert (organization.plan, organization.paid_seats) == (Plan.PAID, 7)
-    assert "You cancelled the paid plan" in await read(client, "/app/billing")
+    assert "Your paid plan is cancelled" in await read(client, "/app/billing")
 
     await end_cycle(client, db, billing, run_jobs, None)
     assert (await organisation(db, owner.org_id)).plan == Plan.FREE
@@ -1115,7 +1322,7 @@ async def test_carrying_on_after_cancelling_means_choosing_seats_again(
     assert f"7 seats from {RENEWAL_TEXT}" in squash(response.text)
     new = await change_seats(client, db, live, run_jobs, 7)
     page = await read(client, "/app/billing")
-    assert "You cancelled the paid plan" not in page and "Your change is in place" in page
+    assert "Your paid plan is cancelled" not in page and "Your change is in place" in page
 
     await end_cycle(client, db, billing, run_jobs, new, 7)
     assert (await organisation(db, owner.org_id)).plan == Plan.PAID
@@ -1245,10 +1452,23 @@ async def test_daily_check_survives_the_provider_being_down(
     assert (await organisation(db, owner.org_id)).plan == Plan.PAID
 
 
-async def test_unpaid_and_ended_subscriptions_are_not_checked(client, db, owner, billing, headers):
+async def test_an_unpaid_attempt_is_checked_until_razorpay_says_it_has_ended(
+    client, db, owner, billing, headers
+):
     sub_id = await checkout(client, db, headers)  # created, never paid
-    assert await reconcile_all(db, billing) == {}
-    await deliver(client, event_body("subscription.cancelled", sub_id, "cancelled"))
+    assert await reconcile_all(db, billing) == {"unchanged": 1}
+    # However old it is: until it has ended at Razorpay it can still be paid.
+    async with db.session() as session:
+        await session.execute(
+            update(Subscription).values(created_at=datetime.now(UTC) - timedelta(days=40))
+        )
+        await session.commit()
+    assert await reconcile_all(db, billing) == {"unchanged": 1}
+
+    # Razorpay lets it expire (it was created with an expiry). That is the end of it.
+    billing.put(RemoteSubscription(sub_id, PLAN, "expired", 7))
+    assert await reconcile_all(db, billing) == {"unchanged": 1}
+    assert (await row_for(db, sub_id)).status == "expired"
     assert await reconcile_all(db, billing) == {}
 
 
@@ -1541,3 +1761,1499 @@ async def test_overview_of_subscriptions(client, db, owner, live, run_jobs):
     assert both.current.razorpay_subscription_id == old
     assert both.upcoming.razorpay_subscription_id == new
     assert both.cancelled_by_admin is False
+
+
+# --- Nothing is forgotten, and one thing at a time ----------------------------------------
+
+
+async def queued(job_queue, task_name: str) -> list[dict]:
+    """The arguments of the jobs of one kind that are waiting to run."""
+    return [
+        job["args"]
+        for job in job_queue.jobs.values()
+        if job["task_name"] == task_name and job["status"] == "todo"
+    ]
+
+
+async def test_no_second_attempt_is_opened_while_the_first_cannot_be_cancelled(
+    client, db, owner, billing, headers, run_jobs, monkeypatch
+):
+    first = await checkout(client, db, headers, 7)
+    working = billing.cancel_subscription
+
+    async def unreachable(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    monkeypatch.setattr(billing, "cancel_subscription", unreachable)
+    response = await client.post("/app/billing/subscribe", data={"seats": "9"}, headers=headers)
+    # Two open payment windows could both be paid, so the second is not created.
+    assert "could not be reached" in response.text and "Simulated checkout" not in response.text
+    assert len(billing.created) == 1
+    (row,) = await subscriptions(db)
+    assert (row.razorpay_subscription_id, row.status) == (first, "created")
+
+    # The first attempt is still on record, and is recognised if it is paid.
+    monkeypatch.setattr(billing, "cancel_subscription", working)
+    await deliver(client, event_body("subscription.activated", first, "active"))
+    await run_jobs()
+    organization = await organisation(db, owner.org_id)
+    assert (organization.plan, organization.paid_seats) == (Plan.PAID, 7)
+
+
+async def test_a_refusal_to_cancel_counts_only_if_razorpay_says_it_has_ended(
+    client, db, owner, billing, headers, monkeypatch
+):
+    first = await checkout(client, db, headers, 7)
+
+    async def refuse(subscription_id, *, at_cycle_end):
+        raise BillingRefused("this subscription cannot be cancelled")
+
+    monkeypatch.setattr(billing, "cancel_subscription", refuse)
+    # Refused, and Razorpay still shows it as open: nothing new is created.
+    response = await client.post("/app/billing/subscribe", data={"seats": "9"}, headers=headers)
+    assert "Simulated checkout" not in response.text and len(billing.created) == 1
+
+    # Refused because it had already expired there: that is as good as cancelled.
+    billing.put(RemoteSubscription(first, PLAN, "expired", 7))
+    response = await client.post("/app/billing/subscribe", data={"seats": "9"}, headers=headers)
+    assert "Simulated checkout" in response.text
+    assert (await row_for(db, first)).status == "expired"
+
+
+async def test_the_browser_confirmation_succeeds_when_the_webhook_got_there_first(
+    client, db, owner, billing, headers, run_jobs
+):
+    sub_id = await checkout(client, db, headers, 7)
+    billing.put(
+        RemoteSubscription(sub_id, PLAN, "active", 7, RENEWAL - timedelta(days=30), RENEWAL)
+    )
+    # The worker applies the webhook before the payment window reports back.
+    await deliver(client, event_body("subscription.activated", sub_id, "active"))
+    assert (await organisation(db, owner.org_id)).plan == Plan.PAID
+
+    data = {
+        "razorpay_payment_id": "pay_1",
+        "razorpay_signature": sign(FAKE_KEY_SECRET, f"pay_1|{sub_id}".encode()),
+    }
+    response = await client.post("/app/billing/confirm", data=data, headers=headers)
+    assert "could not be verified" not in response.text
+    assert response.headers["HX-Redirect"] == "/app/billing"
+
+    # A signature for some other subscription is still refused.
+    data["razorpay_signature"] = sign(FAKE_KEY_SECRET, b"pay_1|sub_someone_elses")
+    response = await client.post("/app/billing/confirm", data=data, headers=headers)
+    assert "could not be verified" in response.text
+
+
+async def test_two_checkouts_at_once_leave_one_open_attempt(app, db, owner, billing, headers):
+    """Two tabs at the same moment. Without the lock both would see "no attempt yet"
+    and Razorpay would hold two subscriptions waiting to be paid. The one that
+    finds the other already under way gives way to it."""
+
+    async def start(seats: int) -> None:
+        async with db.session() as session:
+            organization = await session.get(Organization, owner.org_id)
+            await billing_service.start_checkout(session, billing, organization, seats)
+
+    results = await asyncio.gather(start(7), start(8), return_exceptions=True)
+    refused = [result for result in results if result is not None]
+    assert all(isinstance(result, billing_service.SeatsRefused) for result in refused), results
+    assert len(refused) <= 1
+    # However they interleaved: one subscription waiting at Razorpay, and on record.
+    waiting = [row for row in await subscriptions(db) if row.status == "created"]
+    assert [row.razorpay_subscription_id for row in waiting] == open_at_razorpay(billing)
+    assert len(waiting) == 1
+    async with db.session() as session:
+        assert await billing_service._open_attempts(session, owner.org_id) == []
+
+
+async def test_a_first_payment_nobody_told_us_about_is_found_by_the_daily_check(
+    client, db, owner, billing, live, run_jobs, mail
+):
+    # The webhook never arrived and the browser never reported back.
+    sub_id = await checkout(client, db, live, 7)
+    billing.put(
+        RemoteSubscription(sub_id, PLAN, "active", 7, RENEWAL - timedelta(days=30), RENEWAL)
+    )
+
+    assert await reconcile_all(db, billing) == {"changed": 1}
+    await run_jobs()
+    organization = await organisation(db, owner.org_id)
+    assert (organization.plan, organization.paid_seats) == (Plan.PAID, 7)
+    assert "Powered by" not in mail.signature("admin@acme.test")
+
+
+# --- The webhook answers at once; the worker does the work ----------------------------------
+
+
+async def test_the_webhook_stores_the_event_without_calling_razorpay(
+    client, db, owner, billing, headers, job_queue
+):
+    sub_id = await checkout(client, db, headers, 7)
+    body = event_body("subscription.activated", sub_id, "active")
+    request_headers = {
+        "X-Razorpay-Signature": sign(FAKE_WEBHOOK_SECRET, body),
+        "X-Razorpay-Event-Id": "evt_stored",
+    }
+    # Razorpay is unreachable, and it makes no difference to the answer.
+    billing.fail_with = BillingUnavailable("down")
+    response = await client.post(WEBHOOK, content=body, headers=request_headers)
+    assert (response.status_code, response.json()) == (200, {"status": "queued"})
+    # Stored, handed to the worker, and nothing applied yet.
+    assert (await organisation(db, owner.org_id)).plan == Plan.FREE
+    assert len(await queued(job_queue, "billing.process_event")) == 1
+
+    # Sent again before the worker got to it: handed on once more, not skipped. This
+    # is how an event survives a job that was lost.
+    again = await client.post(WEBHOOK, content=body, headers=request_headers)
+    assert again.json() == {"status": "queued"}
+    assert len(await queued(job_queue, "billing.process_event")) == 1  # the same job
+
+    billing.fail_with = None
+    await run_queue(client, "billing")
+    assert (await organisation(db, owner.org_id)).plan == Plan.PAID
+    # Once applied, a repeat is recognised and skipped.
+    final = await client.post(WEBHOOK, content=body, headers=request_headers)
+    assert final.json() == {"status": "duplicate"}
+    assert await queued(job_queue, "billing.process_event") == []
+
+
+async def test_an_event_whose_job_was_lost_is_handed_on_by_the_daily_check(
+    client, db, owner, billing, headers, job_queue
+):
+    sub_id = await checkout(client, db, headers, 7)
+    body = event_body("subscription.activated", sub_id, "active")
+    async with db.session() as session:
+        stored = await billing_service.store_event(
+            session, billing, body, sign(FAKE_WEBHOOK_SECRET, body), "evt_lost"
+        )
+        assert stored is not None
+        # Stored a while ago, and no job exists for it.
+        await session.execute(
+            update(BillingEvent).values(received_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+        await session.commit()
+    assert await queued(job_queue, "billing.process_event") == []
+
+    await reconcile_all(db, billing)
+    assert await queued(job_queue, "billing.process_event") == [{"event_id": str(stored)}]
+    await run_queue(client, "billing")
+    assert (await organisation(db, owner.org_id)).plan == Plan.PAID
+
+
+async def test_applying_an_event_twice_changes_nothing_the_second_time(
+    client, db, owner, billing, headers
+):
+    sub_id = await checkout(client, db, headers, 7)
+    body = event_body("subscription.activated", sub_id, "active")
+    async with db.session() as session:
+        stored = await billing_service.store_event(
+            session, billing, body, sign(FAKE_WEBHOOK_SECRET, body), "evt_twice"
+        )
+    assert await billing_tasks.process_event(db, billing, stored) == "applied"
+    assert await billing_tasks.process_event(db, billing, stored) == "duplicate"
+
+
+# --- A cancellation that failed is chased, and shown ----------------------------------------
+
+
+async def test_a_failed_cancellation_is_shown_and_chased_until_it_succeeds(
+    client, db, owner, billing, live, run_jobs, job_queue, monkeypatch
+):
+    old = await go_paid(client, db, live, run_jobs, seats=5)
+    working = billing.cancel_subscription
+
+    async def unreachable(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    monkeypatch.setattr(billing, "cancel_subscription", unreachable)
+    new = await stray_second_subscription(client, db, billing, run_jobs, owner.org_id, 7)
+
+    # Two subscriptions could now be charged. It is not hidden, and it is chased.
+    async with db.session() as session:
+        assert await billing_service.unsettled(session, owner.org_id) is True
+    page = await read(client, "/app/billing")
+    assert "An earlier subscription is still being cancelled" in page
+    assert await queued(job_queue, "billing.settle") == [{"org_id": str(owner.org_id)}]
+
+    # What Razorpay says about the two, when asked.
+    billing.put(RemoteSubscription(old, PLAN, "active", 5, RENEWAL - timedelta(days=30), RENEWAL))
+    billing.put(RemoteSubscription(new, PLAN, "authenticated", 7))
+    # Still unreachable for cancelling: not settled, so the job will be tried again.
+    assert await billing_tasks.settle(db, billing, owner.org_id) is False
+    assert (await row_for(db, old)).status == "active"
+
+    monkeypatch.setattr(billing, "cancel_subscription", working)
+    assert await billing_tasks.settle(db, billing, owner.org_id) is True
+    assert (old, False) in billing.cancellations
+    assert (await row_for(db, old)).status == "cancelled"
+    assert (await organisation(db, owner.org_id)).paid_seats == 7
+    assert "still being cancelled" not in await read(client, "/app/billing")
+
+
+async def test_a_payment_for_a_subscription_not_on_record_is_reported(
+    client, db, owner, billing, headers, caplog
+):
+    # Named as ours and being paid, but we have no row for it.
+    body = event_body(
+        "subscription.charged", "sub_unknown", "active", notes={"org_id": str(owner.org_id)}
+    )
+    assert (await deliver(client, body)).json() == {"status": "queued"}
+    errors = [record for record in caplog.records if record.levelname == "ERROR"]
+    assert any("not on record" in record.getMessage() for record in errors)
+    assert str(owner.org_id) in caplog.text
+    assert (await organisation(db, owner.org_id)).plan == Plan.FREE
+
+    # Someone else's subscription on the same Razorpay account is no cause for alarm.
+    caplog.clear()
+    await deliver(client, event_body("subscription.charged", "sub_other", "active"))
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+
+
+# --- Waiting for a payment does not go on for ever -------------------------------------------
+
+
+async def test_the_page_stops_waiting_and_says_so(client, db, owner, billing, headers):
+    await checkout(client, db, headers, 7)
+    response = await client.get("/app/billing/activation", headers=headers)
+    assert "Updating your plan" in response.text and "hx-get" in response.text
+
+    async with db.session() as session:
+        await session.execute(
+            update(Subscription).values(created_at=datetime.now(UTC) - timedelta(minutes=11))
+        )
+        await session.commit()
+    fetches = len(billing.subscriptions)
+    response = await client.get("/app/billing/activation", headers=headers)
+    assert "The payment has not been confirmed yet" in response.text
+    # No more polling, and Razorpay was not asked again.
+    assert 'hx-get="/app/billing/activation"' not in response.text
+    assert 'hx-post="/app/billing/refresh"' in response.text  # "Check again now"
+    assert len(billing.subscriptions) == fetches
+
+
+# --- Cancelling leaves nothing payable -----------------------------------------------------
+
+
+async def test_cancelling_the_plan_also_closes_an_attempt_waiting_for_payment(
+    client, db, owner, billing, live, run_jobs
+):
+    old = await go_paid(client, db, live, run_jobs, seats=5)
+    attempt = await checkout(client, db, live, 7)  # a change of seats, not paid yet
+    assert billing.cancellations == [(old, False)]  # the change itself closed the old one
+
+    await client.post("/app/billing/cancel", headers=live)
+    # Now the open attempt as well: nothing can be paid or charged any more.
+    assert billing.cancellations == [(old, False), (attempt, False)]
+    assert open_at_razorpay(billing) == []
+    assert {row.razorpay_subscription_id: row.status for row in await subscriptions(db)} == {
+        old: "cancelled",
+        attempt: "cancelled",
+    }
+    async with db.session() as session:
+        assert await billing_service.awaiting_payment(session, owner.org_id) is None
+
+
+async def test_cancelling_is_not_reported_done_while_an_attempt_is_still_payable(
+    client, db, owner, billing, live, run_jobs, monkeypatch
+):
+    old = await go_paid(client, db, live, run_jobs, seats=5)
+    attempt = await stray_attempt(db, billing, owner.org_id, 7)
+    working = billing.cancel_subscription
+
+    async def only_the_plan(subscription_id, *, at_cycle_end):
+        if subscription_id == attempt:
+            raise BillingUnavailable("down")
+        return await working(subscription_id, at_cycle_end=at_cycle_end)
+
+    monkeypatch.setattr(billing, "cancel_subscription", only_the_plan)
+    response = await client.post("/app/billing/cancel", headers=live)
+    assert "could not be reached" in response.text
+    # Nothing was cancelled: the attempt comes first, and it failed.
+    assert (await row_for(db, old)).status == "active"
+    assert (await organisation(db, owner.org_id)).plan == Plan.PAID
+    assert "Your paid plan is cancelled" not in await read(client, "/app/billing")
+
+    monkeypatch.setattr(billing, "cancel_subscription", working)
+    await client.post("/app/billing/cancel", headers=live)
+    assert {row.status for row in await subscriptions(db)} == {"cancelled"}
+
+
+# --- An unpaid subscription does not stay payable for ever ----------------------------------
+
+
+async def test_a_new_subscription_can_only_be_approved_for_an_hour(
+    client, db, owner, billing, live, run_jobs
+):
+    before = datetime.now(UTC)
+    first = await checkout(client, db, live, 5)
+    expiry = billing.expiries[first]
+    assert before + timedelta(minutes=59) < expiry < before + timedelta(minutes=61)
+
+    # A change of seats must be approved before the renewal it starts at.
+    billing.put(RemoteSubscription(first, PLAN, "active", 5))
+    soon = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=20)
+    async with db.session() as session:
+        await session.execute(
+            update(Subscription).values(status="active", current_end=soon, created_at=before)
+        )
+        organization = await session.get(Organization, owner.org_id)
+        organization.plan, organization.paid_seats = Plan.PAID, 5
+        await session.commit()
+    change = await checkout(client, db, live, 6)
+    assert billing.expiries[change] == soon - timedelta(minutes=5)
+
+
+# --- Deleting an account while something else is going on -----------------------------------
+
+
+async def test_a_checkout_racing_an_account_deletion_leaves_nothing_at_razorpay(
+    app, db, owner, billing, live, run_jobs, client
+):
+    """Whichever gets there first, no subscription is left that could be paid or
+    charged for an account that no longer exists."""
+    await go_paid(client, db, live, run_jobs, seats=5)
+
+    async def delete() -> None:
+        async with db.session() as session:
+            organization = await session.get(Organization, owner.org_id)
+            await offboarding.delete_account(session, billing, organization)
+
+    async def start() -> str:
+        async with db.session() as session:
+            organization = await session.get(Organization, owner.org_id)
+            try:
+                await billing_service.start_checkout(session, billing, organization, 7)
+            except billing_service.OrganizationGone:
+                return "refused: the account is gone"
+            return "created"
+
+    _, outcome = await asyncio.gather(delete(), start())
+    assert outcome in ("refused: the account is gone", "created")
+    assert await organisation(db, owner.org_id) is None
+    # Everything Razorpay ever held for the account has ended.
+    assert {remote.status for remote in billing.subscriptions.values()} == {"cancelled"}
+
+
+async def test_a_checkout_after_the_account_is_gone_creates_nothing(
+    db, owner, billing, live, client
+):
+    async with db.session() as session:
+        organization = await session.get(Organization, owner.org_id)
+        async with db.session() as other:
+            doomed = await other.get(Organization, owner.org_id)
+            await offboarding.delete_account(other, billing, doomed)
+        with pytest.raises(billing_service.OrganizationGone):
+            await billing_service.start_checkout(session, billing, organization, 7)
+    assert billing.created == []
+
+
+# --- Late news does not undo newer news -----------------------------------------------------
+
+
+async def test_a_late_webhook_does_not_undo_what_razorpay_said_when_asked(
+    client, db, owner, billing, headers
+):
+    sub_id = await checkout(client, db, headers, 7)
+    billing.put(
+        RemoteSubscription(sub_id, PLAN, "active", 7, RENEWAL - timedelta(days=30), RENEWAL)
+    )
+    await client.post("/app/billing/refresh", headers=headers)  # asked just now: active
+    assert (await row_for(db, sub_id)).status == "active"
+
+    # An event from an hour ago turns up late. It describes an earlier state.
+    earlier = int((datetime.now(UTC) - timedelta(hours=1)).timestamp())
+    await deliver(client, event_body("subscription.pending", sub_id, "pending", at=earlier))
+    assert (await row_for(db, sub_id)).status == "active"
+
+    # An event from after the question is news, and is applied.
+    later = int((datetime.now(UTC) + timedelta(minutes=5)).timestamp())
+    await deliver(client, event_body("subscription.pending", sub_id, "pending", at=later))
+    assert (await row_for(db, sub_id)).status == "pending"
+
+
+# --- Retry timing ----------------------------------------------------------------------------
+
+
+def test_no_job_waits_longer_than_an_hour_between_tries():
+    """The queue library computes `wait + linear_wait * n + exponential_wait ** (n + 1)`.
+    A large `exponential_wait` therefore means hours, then days, between tries."""
+    import app.tasks.deploy
+    import app.tasks.offboarding  # noqa: F401 - registers its tasks
+    from app.tasks import procrastinate_app
+
+    checked = 0
+    for name, task in procrastinate_app.tasks.items():
+        strategy = task.retry_strategy
+        if strategy is None:
+            continue
+        assert strategy.max_attempts, f"{name} would be retried for ever"
+        delays = [
+            strategy.wait + strategy.linear_wait * n + strategy.exponential_wait ** (n + 1)
+            for n in range(strategy.max_attempts)
+        ]
+        assert max(delays) <= 3600, (name, delays)
+        checked += 1
+    assert checked >= 5  # the mailbox jobs and the billing jobs, at least
+
+
+# --- Cancelling closes everything that is still open at Razorpay ----------------------------
+
+
+async def test_cancel_closes_a_subscription_that_stopped_after_failed_payments(
+    client, db, owner, billing, live, run_jobs
+):
+    sub_id = await go_paid(client, db, live, run_jobs)
+    await deliver(client, event_body("subscription.halted", sub_id, "halted", at=T0 + 50))
+    assert (await organisation(db, owner.org_id)).plan == Plan.FREE
+    # It gives no plan, but Razorpay would start it again if a payment went through.
+    page = await read(client, "/app/billing")
+    assert "stopped after failed payments" in page and "Close it" in page
+
+    response = await client.post("/app/billing/cancel", headers=live)
+    assert response.headers["HX-Redirect"] == "/app/billing"
+    assert billing.cancellations == [(sub_id, False)]
+    assert (await row_for(db, sub_id)).status == "cancelled"
+    assert "Close it" not in await read(client, "/app/billing")
+
+
+async def test_cancel_closes_a_paused_subscription(client, db, owner, billing, live, run_jobs):
+    sub_id = await go_paid(client, db, live, run_jobs)
+    await deliver(client, event_body("subscription.paused", sub_id, "paused", at=T0 + 50))
+    assert "still open at the payment provider" in await read(client, "/app/billing")
+
+    await client.post("/app/billing/cancel", headers=live)
+    assert billing.cancellations == [(sub_id, False)]
+    assert (await row_for(db, sub_id)).status == "cancelled"
+
+
+async def test_a_payment_that_was_started_and_not_finished_can_be_cancelled(
+    client, db, owner, billing, headers
+):
+    sub_id = await checkout(client, db, headers, 7)  # the window was opened and left
+    page = await read(client, "/app/billing")
+    assert "A payment was started and not finished" in page and "Cancel this payment" in page
+
+    response = await client.post("/app/billing/cancel", headers=headers)
+    assert response.headers["HX-Redirect"] == "/app/billing"
+    assert billing.cancellations == [(sub_id, False)]
+    assert (await row_for(db, sub_id)).status == "cancelled"
+    assert (await organisation(db, owner.org_id)).plan == Plan.FREE
+    assert "Cancel this payment" not in await read(client, "/app/billing")
+
+
+async def test_closing_an_open_subscription_reports_a_provider_failure(
+    client, db, owner, billing, live, run_jobs
+):
+    sub_id = await go_paid(client, db, live, run_jobs)
+    await deliver(client, event_body("subscription.halted", sub_id, "halted", at=T0 + 50))
+    billing.fail_with = BillingUnavailable("down")
+    response = await client.post("/app/billing/cancel", headers=live)
+    assert 'role="alert"' in response.text
+    billing.fail_with = None
+    assert (await row_for(db, sub_id)).status == "halted"
+    assert "Close it" in await read(client, "/app/billing")  # still offered
+
+
+# --- Self-serve seat changes can be switched off --------------------------------------------
+
+
+@pytest.fixture
+def seat_changes_off(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "seat_changes_enabled", False)
+
+
+async def test_with_seat_changes_off_buying_and_cancelling_still_work(
+    client, db, owner, billing, live, run_jobs, seat_changes_off
+):
+    sub_id = await go_paid(client, db, live, run_jobs, seats=5)
+    assert (await organisation(db, owner.org_id)).paid_seats == 5
+
+    page = await read(client, "/app/billing")
+    # No form for changing seats: the customer is told whom to ask.
+    assert "Review change" not in page and "we will change it for you" in page
+
+    # And the server refuses it however the request is made.
+    quote = await client.post("/app/billing/quote", data={"seats": 7}, headers=live)
+    assert "done with our help" in quote.text
+    subscribe = await client.post("/app/billing/subscribe", data={"seats": 7}, headers=live)
+    assert "done with our help" in subscribe.text
+    assert [row.razorpay_subscription_id for row in await subscriptions(db)] == [sub_id]
+    assert billing.cancellations == []
+
+    # Cancelling is unaffected, and so is buying again afterwards: by then the old
+    # subscription has ended at Razorpay, so there are never two.
+    await client.post("/app/billing/cancel", headers=live)
+    assert (await row_for(db, sub_id)).status == "cancelled"
+    assert "Review change" in await read(client, "/app/billing")
+    again = await client.post("/app/billing/quote", data={"seats": 6}, headers=live)
+    assert "Continue to payment" in again.text
+
+
+async def test_seat_changes_are_off_unless_switched_on():
+    from app.config import Settings
+
+    assert Settings.model_fields["seat_changes_enabled"].default is False
+
+
+# --- Two subscriptions close to a charge are reported loudly --------------------------------
+
+
+async def test_two_live_subscriptions_near_a_charge_are_reported_as_an_error(
+    client, db, owner, billing, live, run_jobs, caplog
+):
+    old = await go_paid(client, db, live, run_jobs, seats=5)
+    genuine = billing.cancel_subscription
+
+    async def unreachable(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    billing.cancel_subscription = unreachable
+    # The old one could not be retired.
+    new = await stray_second_subscription(client, db, billing, run_jobs, owner.org_id, 7)
+    billing.put(RemoteSubscription(new, PLAN, "authenticated", 7))
+
+    async with db.session() as session:
+        far = RENEWAL - timedelta(days=5)
+        near = RENEWAL - timedelta(hours=20)
+        assert await billing_service.unsettled(session, owner.org_id)
+        assert not await billing_service.double_charge_near(session, owner.org_id, far)
+        assert await billing_service.double_charge_near(session, owner.org_id, near)
+
+    # The daily check says so in the log, as an error, while it keeps trying.
+    async with db.session() as session:
+        await session.execute(
+            update(Subscription)
+            .where(Subscription.razorpay_subscription_id == old)
+            .values(current_end=datetime.now(UTC) + timedelta(hours=20))
+        )
+        await session.commit()
+    billing.put(
+        RemoteSubscription(old, PLAN, "active", 5, RENEWAL, datetime.now(UTC) + timedelta(hours=20))
+    )
+    with caplog.at_level("ERROR", logger="app.tasks.billing"):
+        await reconcile_all(db, billing)
+    assert "two subscriptions are about to be charged" in caplog.text
+
+    # Once the old one is retired there is nothing to report.
+    billing.cancel_subscription = genuine
+    caplog.clear()
+    with caplog.at_level("ERROR", logger="app.tasks.billing"):
+        await reconcile_all(db, billing)
+    assert "about to be charged" not in caplog.text
+    async with db.session() as session:
+        assert not await billing_service.double_charge_near(session, owner.org_id)
+
+
+# --- An event from the same second as what is already known ---------------------------------
+
+
+async def _asked_and_active(client, db, billing, headers) -> tuple[str, int]:
+    """A subscription Razorpay reported as active when asked. Returns its id and the
+    second in which the answer was given."""
+    sub_id = await checkout(client, db, headers, 7)
+    billing.put(
+        RemoteSubscription(sub_id, PLAN, "active", 7, RENEWAL - timedelta(days=30), RENEWAL)
+    )
+    await client.post("/app/billing/refresh", headers=headers)
+    row = await row_for(db, sub_id)
+    assert row.status == "active"
+    return sub_id, int(row.last_event_at.timestamp())
+
+
+async def test_a_change_in_the_same_second_as_the_last_answer_is_not_dropped(
+    client, db, owner, billing, headers
+):
+    sub_id, second = await _asked_and_active(client, db, billing, headers)
+    # Later in that very second, the charge fails. The event carries the whole second,
+    # which is "earlier" than the moment of our question.
+    billing.put(
+        RemoteSubscription(sub_id, PLAN, "pending", 7, RENEWAL - timedelta(days=30), RENEWAL)
+    )
+    await deliver(client, event_body("subscription.pending", sub_id, "pending", at=second))
+    assert (await row_for(db, sub_id)).status == "pending"
+
+
+async def test_in_the_same_second_razorpay_is_believed_not_the_event(
+    client, db, owner, billing, headers
+):
+    sub_id, second = await _asked_and_active(client, db, billing, headers)
+    # This time the event really is the older one: Razorpay still says active.
+    await deliver(client, event_body("subscription.pending", sub_id, "pending", at=second))
+    assert (await row_for(db, sub_id)).status == "active"
+    # An event from a second before is plainly older, and is ignored without asking.
+    await deliver(client, event_body("subscription.halted", sub_id, "halted", at=second - 1))
+    assert (await row_for(db, sub_id)).status == "active"
+
+
+async def test_a_same_second_event_is_kept_until_razorpay_can_be_asked(
+    client, db, owner, billing, headers
+):
+    sub_id, second = await _asked_and_active(client, db, billing, headers)
+    billing.put(
+        RemoteSubscription(sub_id, PLAN, "pending", 7, RENEWAL - timedelta(days=30), RENEWAL)
+    )
+    body = event_body("subscription.pending", sub_id, "pending", at=second)
+    async with db.session() as session:
+        stored = await billing_service.store_event(
+            session, billing, body, sign(FAKE_WEBHOOK_SECRET, body), "evt_same_second"
+        )
+    billing.fail_with = BillingUnavailable("down")
+    with pytest.raises(BillingUnavailable):  # the job fails, and the queue tries it again
+        await billing_tasks.process_event(db, billing, stored)
+    assert (await row_for(db, sub_id)).status == "active"
+    async with db.session() as session:
+        assert stored in await billing_service.unprocessed_event_ids(
+            session, older_than=timedelta(0)
+        )
+
+    billing.fail_with = None
+    assert await billing_tasks.process_event(db, billing, stored) == "applied"
+    assert (await row_for(db, sub_id)).status == "pending"
+
+
+# --- A subscription is written down before Razorpay is asked for it ------------------------
+
+
+async def attempts(db: Database) -> list[CheckoutAttempt]:
+    """Every checkout attempt on record, oldest first."""
+    return await rows(db, CheckoutAttempt, CheckoutAttempt.created_at)
+
+
+async def age_attempts(db: Database, by: timedelta = timedelta(minutes=2)) -> None:
+    """Time passes for the attempts on record."""
+    async with db.session() as session:
+        await session.execute(
+            update(CheckoutAttempt).values(
+                created_at=CheckoutAttempt.created_at - by,
+                sent_at=CheckoutAttempt.sent_at - by,
+                expire_by=CheckoutAttempt.expire_by - by,
+                resolved_at=CheckoutAttempt.resolved_at - by,
+            )
+        )
+        await session.commit()
+
+
+async def subscribe_fails(client: AsyncClient, headers, seats: int = 7) -> str:
+    response = await client.post(
+        "/app/billing/subscribe", data={"seats": str(seats)}, headers=headers
+    )
+    assert response.status_code == 200 and 'role="alert"' in response.text, response.text
+    return squash(response.text)
+
+
+async def lose_the_answer(client: AsyncClient, billing, headers, seats: int = 7) -> str:
+    """A checkout whose subscription Razorpay creates, without us ever hearing so.
+    Returns that subscription's id."""
+    before = set(billing.subscriptions)
+    billing.lose_answers = True
+    await subscribe_fails(client, headers, seats)
+    billing.lose_answers = False
+    (lost,) = set(billing.subscriptions) - before
+    return lost
+
+
+async def test_a_checkout_is_written_down_and_its_id_goes_with_the_request(
+    client, db, owner, billing, headers
+):
+    sub_id = await checkout(client, db, headers, 7)
+    (attempt,) = await attempts(db)
+    assert billing.notes[sub_id]["attempt"] == str(attempt.id)
+    assert (attempt.seats, attempt.razorpay_subscription_id) == (7, sub_id)
+    assert attempt.resolved_at is not None and attempt.stopped_at is None
+
+
+async def test_a_subscription_whose_answer_was_lost_is_found_and_cancelled_first(
+    client, db, owner, billing, headers
+):
+    """Razorpay creates the subscription and the answer never arrives. We hold no
+    row for it. The next checkout must not create a second one beside it."""
+    lost = await lose_the_answer(client, billing, headers)
+    assert open_at_razorpay(billing) == [lost] and await subscriptions(db) == []
+    (attempt,) = await attempts(db)
+    assert attempt.resolved_at is None
+
+    new = await checkout(client, db, headers, 7)
+    assert open_at_razorpay(billing) == [new]
+    assert {row.razorpay_subscription_id: row.status for row in await subscriptions(db)} == {
+        lost: "cancelled",
+        new: "created",
+    }
+    first, second = await attempts(db)
+    assert first.razorpay_subscription_id == lost and second.razorpay_subscription_id == new
+    assert first.resolved_at is not None and second.resolved_at is not None
+
+
+async def test_the_same_when_the_answer_arrived_and_could_not_be_saved(
+    client, db, owner, billing, headers, monkeypatch
+):
+    """Razorpay answers, and the commit that would save the answer fails."""
+    async with db.session() as session:
+        organization = await session.get(Organization, owner.org_id)
+        genuine = session.commit
+
+        async def commit():
+            if billing.created:  # Razorpay has answered: this commit saves the answer
+                raise RuntimeError("the connection to the database was lost")
+            await genuine()
+
+        session.commit = commit
+        with pytest.raises(RuntimeError):
+            await billing_service.start_checkout(session, billing, organization, 7)
+    (lost,) = open_at_razorpay(billing)
+    assert await subscriptions(db) == []
+    (attempt,) = await attempts(db)
+    assert attempt.sent_at is not None and attempt.resolved_at is None
+
+    new = await checkout(client, db, headers, 7)
+    assert open_at_razorpay(billing) == [new] and (await row_for(db, lost)).status == "cancelled"
+
+
+async def test_nothing_is_created_while_an_earlier_attempt_cannot_be_checked(
+    client, db, owner, billing, headers
+):
+    lost = await lose_the_answer(client, billing, headers)
+    genuine = billing.find_subscription
+
+    async def unreachable(attempt, since):
+        raise BillingUnavailable("down")
+
+    billing.find_subscription = unreachable
+    assert "could not be reached" in await subscribe_fails(client, headers)
+    assert len(billing.created) == 1 and open_at_razorpay(billing) == [lost]
+
+    billing.find_subscription = genuine
+    new = await checkout(client, db, headers, 7)
+    assert open_at_razorpay(billing) == [new]
+
+
+async def test_an_attempt_that_left_nothing_behind_holds_the_next_one_up_for_a_minute(
+    client, db, owner, billing, headers
+):
+    """Razorpay could not be reached. Whether it created anything cannot be known
+    at once: a request that timed out here may still be carried out there."""
+    genuine = billing.create_subscription
+
+    async def unreachable(**options):
+        raise BillingUnavailable("down")
+
+    billing.create_subscription = unreachable
+    await subscribe_fails(client, headers)
+    billing.create_subscription = genuine
+
+    assert "Try again in a minute" in await subscribe_fails(client, headers)
+    assert billing.created == [] and len(await attempts(db)) == 1
+
+    await age_attempts(db)
+    new = await checkout(client, db, headers, 7)
+    assert open_at_razorpay(billing) == [new]
+    # The first attempt is not written off: it is asked about again later.
+    first = (await attempts(db))[0]
+    assert first.sent_at is not None and first.resolved_at is None
+
+
+async def test_a_refusal_from_razorpay_leaves_nothing_in_doubt(client, db, owner, billing, headers):
+    genuine = billing.create_subscription
+
+    async def refused(**options):
+        raise BillingRefused("the plan does not exist")
+
+    billing.create_subscription = refused
+    assert "The payment provider refused" in await subscribe_fails(client, headers)
+    (attempt,) = await attempts(db)
+    assert attempt.resolved_at is not None and attempt.razorpay_subscription_id is None
+
+    billing.create_subscription = genuine
+    await checkout(client, db, headers, 7)  # at once: there is nothing to wait for
+
+
+async def test_a_request_that_is_refused_before_razorpay_is_asked_leaves_no_open_attempt(
+    client, db, owner, billing, live, run_jobs
+):
+    old = await go_paid(client, db, live, run_jobs, seats=5)
+    billing.fail_with = BillingRefused("not now")  # the running one cannot be cancelled
+    await subscribe_fails(client, live, 7)
+    billing.fail_with = None
+    assert all(attempt.resolved_at is not None for attempt in await attempts(db))
+    assert open_at_razorpay(billing) == [old]
+
+
+async def test_the_daily_check_finds_a_subscription_nobody_recorded(
+    client, db, owner, billing, headers
+):
+    lost = await lose_the_answer(client, billing, headers)
+    await reconcile_all(db, billing)
+    assert open_at_razorpay(billing) == []
+    (row,) = await subscriptions(db)
+    assert (row.razorpay_subscription_id, row.status, row.quantity) == (lost, "cancelled", 7)
+    assert (await organisation(db, owner.org_id)).plan == Plan.FREE
+    assert all(attempt.resolved_at is not None for attempt in await attempts(db))
+    async with db.session() as session:
+        assert await billing_service.organisations_to_reconcile(session) == []
+
+
+async def test_cancel_closes_a_subscription_nobody_recorded(client, db, owner, billing, headers):
+    lost = await lose_the_answer(client, billing, headers)
+    response = await client.post("/app/billing/cancel", headers=headers)
+    assert response.headers["HX-Redirect"] == "/app/billing"
+    assert open_at_razorpay(billing) == [] and (await row_for(db, lost)).status == "cancelled"
+
+
+async def test_deleting_the_account_closes_a_subscription_nobody_recorded(
+    client, db, owner, billing, headers
+):
+    await lose_the_answer(client, billing, headers)
+    async with db.session() as session:
+        organization = await session.get(Organization, owner.org_id)
+        await offboarding.delete_account(session, billing, organization)
+    assert open_at_razorpay(billing) == []
+    assert await organisation(db, owner.org_id) is None
+
+
+async def test_a_payment_for_a_subscription_nobody_recorded_is_honoured(
+    client, db, owner, billing, headers, run_jobs
+):
+    """Nobody is ever shown the payment window of such a subscription. But if
+    Razorpay reports it as paid all the same, the customer gets what they paid
+    for, and the subscription is on record from then on."""
+    lost = await lose_the_answer(client, billing, headers)
+    (attempt,) = await attempts(db)
+    notes = {"org_id": str(owner.org_id), "attempt": str(attempt.id)}
+    body = event_body("subscription.activated", lost, "active", notes=notes)
+    assert (await deliver(client, body)).json() == {"status": "queued"}
+    await run_jobs()
+
+    organization = await organisation(db, owner.org_id)
+    assert (organization.plan, organization.paid_seats) == (Plan.PAID, 7)
+    (row,) = await subscriptions(db)
+    assert (row.razorpay_subscription_id, row.status) == (lost, "active")
+    assert (await attempts(db))[0].resolved_at is not None
+
+
+async def test_an_event_naming_an_attempt_we_do_not_have_is_still_not_ours(
+    client, db, owner, headers
+):
+    notes = {"org_id": str(owner.org_id), "attempt": "5f0c1a52-6d1e-4c0e-9a39-0d8a7e1b2c3d"}
+    body = event_body("subscription.activated", "sub_elsewhere", "active", notes=notes)
+    assert (await deliver(client, body)).json() == {"status": "queued"}
+    assert await subscriptions(db) == []
+    assert (await organisation(db, owner.org_id)).plan == Plan.FREE
+
+
+async def test_cancel_stops_a_checkout_that_has_not_asked_razorpay_yet(
+    client, db, owner, billing, live, run_jobs, monkeypatch
+):
+    """The admin continues to payment for a change of seats. The running
+    subscription is cancelled and that is saved, which lets go of the lock. Before
+    the checkout has it back, "Cancel" runs from start to finish in another tab.
+    The checkout must not go on to create a subscription after that."""
+    old = await go_paid(client, db, live, run_jobs, seats=5)
+    genuine = billing_service._lock
+    taken = 0
+    cancel_returned: list[bool] = []
+
+    async def lock(session, org_id):
+        nonlocal taken
+        taken += 1
+        if taken == 2:  # the checkout, coming back for the lock
+            monkeypatch.setattr(billing_service, "_lock", genuine)
+            async with db.session() as other:
+                organization = await other.get(Organization, owner.org_id)
+                cancel_returned.append(await billing_service.cancel(other, billing, organization))
+        await genuine(session, org_id)
+
+    monkeypatch.setattr(billing_service, "_lock", lock)
+    async with db.session() as session:
+        organization = await session.get(Organization, owner.org_id)
+        with pytest.raises(billing_service.SeatsRefused, match="cancelled before it started"):
+            await billing_service.start_checkout(session, billing, organization, 7)
+
+    assert cancel_returned == [False]  # it found the checkout, and reported no error
+    assert len(billing.created) == 1 and open_at_razorpay(billing) == []
+    row = await row_for(db, old)
+    assert (row.status, row.paid_through) == ("cancelled", RENEWAL)
+    stopped = (await attempts(db))[-1]
+    assert stopped.stopped_at is not None and stopped.resolved_at is not None
+    assert stopped.razorpay_subscription_id is None
+    # Nothing is left in the way of buying again.
+    new = await change_seats(client, db, live, run_jobs, 7)
+    assert open_at_razorpay(billing) == [new]
+
+
+async def test_cancel_during_a_first_purchase_stops_it_too(
+    client, db, owner, billing, headers, monkeypatch
+):
+    genuine = billing_service._lock
+    taken = 0
+
+    async def lock(session, org_id):
+        nonlocal taken
+        taken += 1
+        if taken == 2:
+            monkeypatch.setattr(billing_service, "_lock", genuine)
+            response = await client.post("/app/billing/cancel", headers=headers)
+            assert response.headers["HX-Redirect"] == "/app/billing"
+        await genuine(session, org_id)
+
+    monkeypatch.setattr(billing_service, "_lock", lock)
+    assert "cancelled before it started" in await subscribe_fails(client, headers)
+    assert billing.created == [] and await subscriptions(db) == []
+
+
+async def test_razorpay_find_looks_through_the_subscriptions_created_since(razorpay_gateway):
+    since = datetime.fromtimestamp(T0, tz=UTC)
+    recorder = _Recorder(
+        {
+            "entity": "collection",
+            "count": 2,
+            "items": [
+                {"id": "sub_1", "status": "created", "plan_id": "plan_x", "notes": []},
+                {
+                    "id": "sub_2",
+                    "status": "created",
+                    "plan_id": "plan_x",
+                    "quantity": 4,
+                    "notes": {"org_id": "o1", "attempt": "a-2"},
+                },
+            ],
+        }
+    )
+    razorpay_gateway._client.subscription = recorder
+    found = await razorpay_gateway.find_subscription("a-2", since)
+    assert (found.id, found.status, found.quantity) == ("sub_2", "created", 4)
+    assert await razorpay_gateway.find_subscription("a-9", since) is None
+    name, args, kwargs = recorder.calls[0]
+    assert name == "all" and kwargs == {"timeout": 20}
+    assert args == ({"from": T0 - 600, "to": T0 + 3600, "count": 100, "skip": 0},)
+
+
+async def test_razorpay_find_never_says_not_there_without_having_read_them_all(razorpay_gateway):
+    since = datetime.fromtimestamp(T0, tz=UTC)
+    page = [{"id": f"sub_{n}", "status": "created", "plan_id": "plan_x"} for n in range(100)]
+    recorder = _Recorder({"items": page})
+    razorpay_gateway._client.subscription = recorder
+    with pytest.raises(BillingUnavailable):  # every page is full: there may be more
+        await razorpay_gateway.find_subscription("a-2", since)
+    assert [args[0]["skip"] for _, args, _ in recorder.calls][:3] == [0, 100, 200]
+
+    razorpay_gateway._client.subscription = _Recorder({"error": "html page"})
+    with pytest.raises(BillingUnavailable):
+        await razorpay_gateway.find_subscription("a-2", since)
+
+
+# --- "Razorpay shows nothing" is not proof, and an open attempt outlives its account --------
+
+
+async def test_that_razorpay_is_being_asked_is_on_record_before_it_is_asked(
+    client, db, owner, billing, headers
+):
+    genuine = billing.create_subscription
+    on_record: list[CheckoutAttempt] = []
+
+    async def create(**options):
+        on_record.extend(await attempts(db))  # another connection: only what is saved
+        return await genuine(**options)
+
+    billing.create_subscription = create
+    sub_id = await checkout(client, db, headers, 7)
+    (attempt,) = on_record
+    assert attempt.sent_at is not None and attempt.resolved_at is None
+    # Until when it can be approved, exactly as Razorpay was told.
+    assert attempt.expire_by == billing.expiries[sub_id]
+
+
+async def test_a_subscription_that_shows_up_late_is_still_found_and_cancelled(
+    client, db, owner, billing, headers
+):
+    """The answer is lost, and for a while Razorpay's list does not show the
+    subscription either. After a minute the admin may try again. The first attempt
+    is not written off for that: it is asked about until the subscription turns up."""
+    lost = await lose_the_answer(client, billing, headers)
+    genuine = billing.find_subscription
+
+    async def not_listed_yet(attempt, since):
+        return None
+
+    billing.find_subscription = not_listed_yet
+    assert "Try again in a minute" in await subscribe_fails(client, headers)
+    await age_attempts(db)
+    new = await checkout(client, db, headers, 7)
+    first = (await attempts(db))[0]
+    assert first.resolved_at is None and first.sent_at is not None
+    assert sorted(open_at_razorpay(billing)) == sorted([lost, new])
+    assert await billing_tasks.settle_open_attempts(db, billing) == 1  # still not listed
+    assert (await attempts(db))[0].resolved_at is None
+
+    billing.find_subscription = genuine  # the list has caught up
+    assert await billing_tasks.settle_open_attempts(db, billing) == 1
+    assert open_at_razorpay(billing) == [new]
+    assert (await row_for(db, lost)).status == "cancelled"
+    assert (await row_for(db, new)).status == "created"
+    assert all(attempt.resolved_at is not None for attempt in await attempts(db))
+    assert await billing_tasks.settle_open_attempts(db, billing) == 0
+
+
+async def test_an_attempt_is_closed_only_when_nothing_could_be_approved_any_more(
+    client, db, owner, billing, headers
+):
+    genuine = billing.create_subscription
+
+    async def unreachable(**options):
+        raise BillingUnavailable("down")
+
+    billing.create_subscription = unreachable
+    await subscribe_fails(client, headers)
+    billing.create_subscription = genuine
+
+    # Five minutes after the last moment it could have been approved: not yet.
+    await age_attempts(db, timedelta(minutes=65))
+    assert await billing_tasks.settle_open_attempts(db, billing) == 1
+    assert (await attempts(db))[0].resolved_at is None
+    # Well after it.
+    await age_attempts(db, timedelta(minutes=10))
+    await billing_tasks.settle_open_attempts(db, billing)
+    (attempt,) = await attempts(db)
+    assert attempt.resolved_at is not None and attempt.razorpay_subscription_id is None
+    async with db.session() as session:
+        assert await billing_service.open_attempt_orgs(session) == []
+
+
+async def test_an_attempt_that_never_reached_razorpay_holds_nothing_up(
+    client, db, owner, billing, headers
+):
+    """Its checkout stopped (the server was restarted, say) after writing the
+    attempt down and before asking Razorpay. Nothing can exist for it."""
+    async with db.session() as session:
+        session.add(CheckoutAttempt(org_id=owner.org_id, seats=7))
+        await session.commit()
+    # The worker leaves a fresh one alone: its checkout may be about to ask.
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert (await attempts(db))[0].resolved_at is None
+
+    await checkout(client, db, headers, 7)  # at once, without asking Razorpay about it
+    first = (await attempts(db))[0]
+    assert first.resolved_at is not None and first.stopped_at is not None
+
+    async with db.session() as session:
+        session.add(CheckoutAttempt(org_id=owner.org_id, seats=7))
+        await session.commit()
+    await age_attempts(db)
+    await billing_tasks.settle_open_attempts(db, billing)  # a minute old: the worker closes it
+    assert all(attempt.resolved_at is not None for attempt in await attempts(db))
+
+
+async def delete_the_account(db: Database, billing, org_id) -> None:
+    async with db.session() as session:
+        await offboarding.delete_account(session, billing, await session.get(Organization, org_id))
+    assert await organisation(db, org_id) is None
+
+
+async def test_deleting_the_account_keeps_an_attempt_razorpay_cannot_be_asked_about(
+    client, db, owner, billing, headers
+):
+    """The record a stray subscription can be found by must not go with the account."""
+    lost = await lose_the_answer(client, billing, headers)
+    genuine = billing.find_subscription
+
+    async def unreachable(attempt, since):
+        raise BillingUnavailable("down")
+
+    billing.find_subscription = unreachable
+    await delete_the_account(db, billing, owner.org_id)
+    (attempt,) = await attempts(db)
+    assert attempt.org_id is None and attempt.resolved_at is None
+    assert open_at_razorpay(billing) == [lost]
+
+    await billing_tasks.settle_open_attempts(db, billing)  # still unreachable: kept
+    assert len(await attempts(db)) == 1
+
+    billing.find_subscription = genuine
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert open_at_razorpay(billing) == [] and await attempts(db) == []
+
+
+async def test_an_attempt_of_a_deleted_account_goes_once_nothing_can_come_of_it(
+    client, db, owner, billing, headers
+):
+    await checkout(client, db, headers, 5)  # an ordinary one, answered: goes with the account
+    genuine = billing.create_subscription
+
+    async def unreachable(**options):
+        raise BillingUnavailable("down")
+
+    billing.create_subscription = unreachable
+    await age_attempts(db)
+    await subscribe_fails(client, headers)
+    billing.create_subscription = genuine
+
+    await delete_the_account(db, billing, owner.org_id)
+    (attempt,) = await attempts(db)
+    assert attempt.org_id is None and attempt.sent_at is not None
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert len(await attempts(db)) == 1  # it could still be approved
+    await age_attempts(db, timedelta(minutes=75))
+    await billing_tasks.settle_open_attempts(db, billing)
+    # Closed, and kept a while longer in case an event about it still arrives.
+    (attempt,) = await attempts(db)
+    assert attempt.resolved_at is not None
+    await age_attempts(db, timedelta(days=3, minutes=1))
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert await attempts(db) == []
+
+
+async def test_an_event_for_a_deleted_accounts_subscription_changes_nothing(
+    client, db, owner, billing, headers, make_owner
+):
+    lost = await lose_the_answer(client, billing, headers)
+    genuine = billing.find_subscription
+
+    async def unreachable(attempt, since):
+        raise BillingUnavailable("down")
+
+    billing.find_subscription = unreachable
+    await delete_the_account(db, billing, owner.org_id)
+    billing.find_subscription = genuine
+    (attempt,) = await attempts(db)
+    body = event_body("subscription.activated", lost, "active", notes={"attempt": str(attempt.id)})
+    assert (await deliver(client, body)).json() == {"status": "queued"}
+    assert await subscriptions(db) == []
+    # The worker cancels it, paid or not: there is no account left for it.
+    billing.put(RemoteSubscription(lost, PLAN, "active", 7))
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert open_at_razorpay(billing) == [] and await attempts(db) == []
+
+
+# --- A subscription that is known is cancelled by its id, until Razorpay confirms -----------
+
+
+async def test_a_found_subscription_that_cannot_be_cancelled_yet_is_not_forgotten(
+    client, db, owner, billing, headers
+):
+    """The worker finds the lost subscription, and Razorpay then fails to cancel
+    it. The attempt must stay in the worker's round until the cancellation is
+    confirmed, and from then on the list is not needed to find it."""
+    lost = await lose_the_answer(client, billing, headers)
+    cancel, find = billing.cancel_subscription, billing.find_subscription
+
+    async def cannot_cancel(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    billing.cancel_subscription = cannot_cancel
+    assert await billing_tasks.settle_open_attempts(db, billing) == 1
+    (attempt,) = await attempts(db)
+    assert attempt.razorpay_subscription_id == lost and attempt.resolved_at is None
+    assert (await row_for(db, lost)).status == "created" and open_at_razorpay(billing) == [lost]
+    # A checkout meanwhile creates nothing beside it.
+    assert "could not be reached" in await subscribe_fails(client, headers)
+    assert len(billing.created) == 1
+    assert await billing_tasks.settle_open_attempts(db, billing) == 1  # still in the round
+
+    async def no_listing(attempt, since):
+        raise BillingUnavailable("the listing is down")
+
+    billing.cancel_subscription, billing.find_subscription = cancel, no_listing
+    assert await billing_tasks.settle_open_attempts(db, billing) == 1
+    assert open_at_razorpay(billing) == [] and (await row_for(db, lost)).status == "cancelled"
+    assert (await attempts(db))[0].resolved_at is not None
+    billing.find_subscription = find
+    assert await billing_tasks.settle_open_attempts(db, billing) == 0
+
+
+async def test_what_a_failed_checkout_found_out_is_kept(client, db, owner, billing, headers):
+    lost = await lose_the_answer(client, billing, headers)
+    cancel = billing.cancel_subscription
+
+    async def cannot_cancel(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    billing.cancel_subscription = cannot_cancel
+    await subscribe_fails(client, headers)
+    billing.cancel_subscription = cancel
+    (attempt,) = await attempts(db)
+    assert attempt.razorpay_subscription_id == lost and attempt.resolved_at is None
+    assert (await row_for(db, lost)).status == "created"
+
+
+async def test_a_deleted_accounts_subscription_named_by_an_event_is_cancelled_by_its_id(
+    client, db, owner, billing, headers
+):
+    """The account is deleted while Razorpay's list does not show the lost
+    subscription. A signed event then names it. The list never catches up, and the
+    time to approve it runs out. The record must not be dropped for that: the
+    subscription is known, and is cancelled by its id."""
+    lost = await lose_the_answer(client, billing, headers)
+    cancel = billing.cancel_subscription
+
+    async def not_listed(attempt, since):
+        return None
+
+    billing.find_subscription = not_listed
+    await delete_the_account(db, billing, owner.org_id)
+    (attempt,) = await attempts(db)
+    assert attempt.org_id is None and attempt.razorpay_subscription_id is None
+
+    body = event_body("subscription.activated", lost, "active", notes={"attempt": str(attempt.id)})
+    assert (await deliver(client, body)).json() == {"status": "queued"}
+    billing.put(RemoteSubscription(lost, PLAN, "active", 7))
+    (attempt,) = await attempts(db)
+    assert attempt.razorpay_subscription_id == lost and attempt.resolved_at is None
+
+    # Long after it could last have been approved, with Razorpay refusing to cancel.
+    async def cannot_cancel(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    billing.cancel_subscription = cannot_cancel
+    await age_attempts(db, timedelta(hours=3))
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert len(await attempts(db)) == 1 and open_at_razorpay(billing) == [lost]
+
+    billing.cancel_subscription = cancel
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert open_at_razorpay(billing) == [] and await attempts(db) == []
+
+
+async def test_a_deleted_accounts_subscription_found_in_the_list_is_kept_until_it_has_ended(
+    client, db, owner, billing, headers
+):
+    lost = await lose_the_answer(client, billing, headers)
+    cancel, find = billing.cancel_subscription, billing.find_subscription
+
+    async def unreachable(attempt, since):
+        raise BillingUnavailable("down")
+
+    async def cannot_cancel(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    billing.find_subscription = unreachable
+    await delete_the_account(db, billing, owner.org_id)
+    billing.find_subscription, billing.cancel_subscription = find, cannot_cancel
+    await billing_tasks.settle_open_attempts(db, billing)  # found; not cancelled
+    (attempt,) = await attempts(db)
+    assert attempt.razorpay_subscription_id == lost
+
+    billing.find_subscription = unreachable  # from here on the id is enough
+    await age_attempts(db, timedelta(hours=3))
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert len(await attempts(db)) == 1
+    billing.cancel_subscription = cancel
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert open_at_razorpay(billing) == [] and await attempts(db) == []
+
+
+# --- Saving "Razorpay is being asked" does not depend on the request's own pool -------------
+
+
+def database_with_a_pool_of(db: Database, size: int) -> Database:
+    url = db.engine.url.render_as_string(hide_password=False)
+    return Database(url, pool_size=size, max_overflow=0, pool_timeout=2)
+
+
+async def test_checkout_gets_through_when_its_pool_has_no_connection_to_spare(db, owner, billing):
+    tight = database_with_a_pool_of(db, 1)
+    try:
+        async with tight.session() as session:  # this request holds the only connection
+            organization = await session.get(Organization, owner.org_id)
+            subscription, _ = await asyncio.wait_for(
+                billing_service.start_checkout(session, billing, organization, 7), timeout=30
+            )
+    finally:
+        await tight.dispose()
+    (attempt,) = await attempts(db)
+    assert attempt.sent_at is not None
+    assert attempt.razorpay_subscription_id == subscription.razorpay_subscription_id
+
+
+async def test_checkouts_that_fill_the_pool_all_get_through(db, owner, billing, make_owner):
+    """As many checkouts at once as the pool has connections, each for another
+    organisation, so each holds a connection and its own billing lock when it
+    comes to saving that Razorpay is being asked. None may wait for another."""
+    org_ids = [owner.org_id] + [(await make_owner(f"admin@pool{n}.test")).org_id for n in range(5)]
+    tight = database_with_a_pool_of(db, len(org_ids))
+
+    async def start(org_id) -> str:
+        async with tight.session() as session:
+            organization = await session.get(Organization, org_id)
+            subscription, _ = await billing_service.start_checkout(
+                session, billing, organization, 3
+            )
+            return subscription.razorpay_subscription_id
+
+    try:
+        created = await asyncio.wait_for(
+            asyncio.gather(*(start(org_id) for org_id in org_ids)), timeout=60
+        )
+    finally:
+        await tight.dispose()
+    assert sorted(created) == sorted(open_at_razorpay(billing)) and len(created) == len(org_ids)
+    assert all(attempt.resolved_at is not None for attempt in await attempts(db))
+
+
+# --- The cleanup for deleted accounts and an event about the same subscription --------------
+
+
+async def a_deleted_account_with_a_lost_subscription(client, db, owner, billing, headers):
+    """The answer is lost, Razorpay's list never shows the subscription, and the
+    account is deleted. Returns (the subscription's id, an event that names it)."""
+    lost = await lose_the_answer(client, billing, headers)
+
+    async def not_listed(attempt, since):
+        return None
+
+    billing.find_subscription = not_listed
+    await delete_the_account(db, billing, owner.org_id)
+    (attempt,) = await attempts(db)
+    body = event_body("subscription.activated", lost, "active", notes={"attempt": str(attempt.id)})
+    return lost, body
+
+
+async def test_an_event_saved_while_the_cleanup_is_asking_razorpay_is_not_lost(
+    client, db, owner, billing, headers
+):
+    """The time to approve the subscription is over, and the cleanup asks Razorpay
+    one last time. While it waits for the answer ("nothing"), a signed event that
+    names the subscription is saved. The cleanup read the attempt before that; it
+    must not close or drop it on the strength of what it read."""
+    lost, body = await a_deleted_account_with_a_lost_subscription(
+        client, db, owner, billing, headers
+    )
+    await age_attempts(db, timedelta(hours=3))
+    not_listed = billing.find_subscription
+
+    async def the_event_arrives_meanwhile(attempt, since):
+        assert (await deliver(client, body)).json() == {"status": "queued"}
+        return None
+
+    billing.find_subscription = the_event_arrives_meanwhile
+    billing.put(RemoteSubscription(lost, PLAN, "active", 7))
+    await billing_tasks.settle_open_attempts(db, billing)
+    (attempt,) = await attempts(db)
+    assert attempt.razorpay_subscription_id == lost and attempt.resolved_at is None
+    assert open_at_razorpay(billing) == [lost]
+
+    billing.find_subscription = not_listed
+    await billing_tasks.settle_open_attempts(db, billing)  # by its id
+    assert open_at_razorpay(billing) == [] and await attempts(db) == []
+
+
+async def test_an_event_that_arrives_after_the_time_ran_out_still_finds_the_record(
+    client, db, owner, billing, headers
+):
+    lost, body = await a_deleted_account_with_a_lost_subscription(
+        client, db, owner, billing, headers
+    )
+    await age_attempts(db, timedelta(hours=3))
+    await billing_tasks.settle_open_attempts(db, billing)
+    (attempt,) = await attempts(db)  # closed, and kept
+    assert attempt.resolved_at is not None and attempt.razorpay_subscription_id is None
+
+    await age_attempts(db, timedelta(days=1))  # Razorpay retries a webhook for a day
+    assert (await deliver(client, body)).json() == {"status": "queued"}
+    billing.put(RemoteSubscription(lost, PLAN, "active", 7))
+    (attempt,) = await attempts(db)
+    assert attempt.razorpay_subscription_id == lost and attempt.resolved_at is None
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert open_at_razorpay(billing) == [] and await attempts(db) == []
+
+
+async def test_a_closed_record_goes_after_three_days_and_a_known_subscription_never_does(
+    db, billing
+):
+    long_ago = datetime.now(UTC) - timedelta(days=4)
+    billing.put(RemoteSubscription("sub_known", PLAN, "active", 1))
+    async with db.session() as session:
+        for known in (None, "sub_known"):
+            session.add(
+                CheckoutAttempt(
+                    seats=1,
+                    created_at=long_ago,
+                    sent_at=long_ago,
+                    expire_by=long_ago,
+                    resolved_at=long_ago,
+                    razorpay_subscription_id=known,
+                )
+            )
+        await session.commit()
+    cancel = billing.cancel_subscription
+
+    async def cannot_cancel(subscription_id, *, at_cycle_end):
+        raise BillingUnavailable("down")
+
+    billing.cancel_subscription = cannot_cancel
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert [attempt.razorpay_subscription_id for attempt in await attempts(db)] == ["sub_known"]
+
+    billing.cancel_subscription = cancel
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert open_at_razorpay(billing) == [] and await attempts(db) == []
+
+
+async def test_cancelling_a_recovered_paid_subscription_keeps_the_time_paid_for(
+    client, db, owner, billing, headers
+):
+    """A lost subscription that turns out to be paid is found in Razorpay's list at
+    the moment the admin cancels. It is cancelled in the same request, and the
+    cycle that was paid for must still count."""
+    lost = await lose_the_answer(client, billing, headers)
+    billing.put(RemoteSubscription(lost, PLAN, "active", 7, RENEWAL - timedelta(days=30), RENEWAL))
+    response = await client.post("/app/billing/cancel", headers=headers)
+    assert response.headers["HX-Redirect"] == "/app/billing"
+
+    row = await row_for(db, lost)
+    assert (row.status, row.current_end, row.paid_through) == ("cancelled", RENEWAL, RENEWAL)
+    organization = await organisation(db, owner.org_id)
+    assert (organization.plan, organization.paid_seats) == (Plan.PAID, 7)
+    assert open_at_razorpay(billing) == []
+    page = await read(client, "/app/billing")
+    assert "Your paid plan is cancelled" in page and RENEWAL_TEXT in page
+
+
+async def test_an_event_accepted_and_not_yet_applied_keeps_the_record_past_its_time(
+    client, db, owner, billing, headers
+):
+    """Razorpay was told the event arrived, so it will not send it again. If the
+    worker only gets to it after the record's three days are up, the record must
+    still be there for it."""
+    lost, body = await a_deleted_account_with_a_lost_subscription(
+        client, db, owner, billing, headers
+    )
+    await age_attempts(db, timedelta(hours=3))
+    await billing_tasks.settle_open_attempts(db, billing)  # closed, and kept
+    await age_attempts(db, timedelta(days=4))  # past the three days
+
+    # Stored by the webhook, and not applied: the worker is behind.
+    async with db.session() as session:
+        stored = await billing_service.store_event(
+            session, billing, body, sign(FAKE_WEBHOOK_SECRET, body), "evt_waiting"
+        )
+    # An event about some other attempt is waiting too. It keeps nothing.
+    other = event_body(
+        "subscription.activated",
+        "sub_other",
+        "active",
+        notes={"attempt": "5f0c1a52-6d1e-4c0e-9a39-0d8a7e1b2c3d"},
+    )
+    async with db.session() as session:
+        await billing_service.store_event(
+            session, billing, other, sign(FAKE_WEBHOOK_SECRET, other), "evt_other"
+        )
+        session.add(
+            CheckoutAttempt(
+                seats=1,
+                sent_at=datetime.now(UTC) - timedelta(days=5),
+                expire_by=datetime.now(UTC) - timedelta(days=5),
+                resolved_at=datetime.now(UTC) - timedelta(days=4),
+            )
+        )
+        await session.commit()
+
+    await billing_tasks.settle_open_attempts(db, billing)
+    (attempt,) = await attempts(db)  # the one the waiting event names; the other is gone
+    assert attempt.razorpay_subscription_id is None and attempt.resolved_at is not None
+
+    # The worker gets to the event at last.
+    assert await billing_tasks.process_event(db, billing, stored) == "ignored"
+    billing.put(RemoteSubscription(lost, PLAN, "active", 7))
+    (attempt,) = await attempts(db)
+    assert attempt.razorpay_subscription_id == lost and attempt.resolved_at is None
+    await billing_tasks.settle_open_attempts(db, billing)
+    assert open_at_razorpay(billing) == [] and await attempts(db) == []

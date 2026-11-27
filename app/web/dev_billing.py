@@ -22,7 +22,7 @@ from app.billing.fake import CYCLE, FAKE_WEBHOOK_SECRET, FakeBillingGateway, fir
 from app.db import get_session
 from app.models import Organization, Subscription, SubscriptionStatus
 from app.services import billing as billing_service
-from app.tasks.billing import apply_plan_change
+from app.tasks.billing import apply_plan_change, follow_up
 from app.web.billing import BILLING_PATH
 from app.web.deps import require_member, require_set_up_org
 
@@ -93,8 +93,7 @@ async def _send(
     received = await billing_service.receive_event(
         session, gateway, body, sign(FAKE_WEBHOOK_SECRET, body), f"evt_fake{secrets.token_hex(8)}"
     )
-    if received.plan_changed is not None:
-        await apply_plan_change(session, received.plan_changed)
+    await follow_up(session, organization, received.plan_changed is not None)
 
 
 def _done() -> Response:

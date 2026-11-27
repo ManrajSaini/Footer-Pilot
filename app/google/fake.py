@@ -126,6 +126,12 @@ class FakeDirectoryGateway:
                 return DirectoryPhoto(data=_avatar(name), mime_type="image/png")
         return None
 
+    async def find_user_id(self, admin_email: str, email: str) -> str | None:
+        for user in await self.list_users(admin_email):
+            if user.email.lower() == email.lower():
+                return user.id
+        return None
+
 
 class FakeGmailGateway:
     """Pretend mailboxes. Signature writes are kept in memory, latest per address.
@@ -160,3 +166,8 @@ class FakeGmailGateway:
             raise RetryableError("HTTP 429: rate limited (fake)")
         self.signatures[email.lower()] = html
         logger.info("fake gmail: signature written chars=%s", len(html))
+
+    async def get_signature(self, email: str) -> str:
+        if _local_part(email).startswith(("nodelegation", "nogmail")):
+            raise NotAuthorizedError("unauthorized_client (fake)")
+        return self.signatures.get(email.lower(), "")

@@ -5,6 +5,7 @@ renderer's inputs. The designer preview uses them now and deployment will use th
 two functions, so a preview is exactly what a mailbox receives.
 """
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -136,7 +137,9 @@ async def create_logo(
     session: AsyncSession, storage: Storage, org_id: uuid.UUID, data: bytes
 ) -> Asset:
     """Validate, re-encode and store an uploaded logo. Raises InvalidImageError."""
-    image = normalise_logo(data)
+    # Decoding and resizing take real CPU time: done in a thread, so other
+    # requests are not held up meanwhile.
+    image = await asyncio.to_thread(normalise_logo, data)
     key = f"orgs/{org_id}/logos/{image.digest}.{image.extension}"
     url = await storage.put(key, image.data, image.content_type)
     asset = Asset(

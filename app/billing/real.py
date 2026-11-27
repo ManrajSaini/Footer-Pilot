@@ -6,7 +6,7 @@ BillingRefused (Razorpay said no) or BillingUnavailable (try again later).
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import razorpay
@@ -26,6 +26,12 @@ from app.billing.base import (
 # they are used up the subscription "completes" and the organisation returns to free.
 TOTAL_MONTHLY_CYCLES = 120
 REQUEST_TIMEOUT = 20  # seconds
+# Looking for a subscription by its attempt: how far before the attempt's own time
+# the search starts (our clock and Razorpay's may differ), and how many are read.
+FIND_MARGIN = timedelta(minutes=10)
+FIND_WINDOW = timedelta(hours=1)  # the request went out within seconds of the attempt
+FIND_PAGE = 100
+FIND_PAGES = 20
 
 
 class RazorpayGateway:
@@ -79,6 +85,7 @@ class RazorpayGateway:
         start_at: datetime | None = None,
         upfront_amount: int = 0,
         upfront_label: str = "",
+        expire_by: datetime | None = None,
     ) -> RemoteSubscription:
         data: dict[str, Any] = {
             "plan_id": self._plan_id,
@@ -89,6 +96,8 @@ class RazorpayGateway:
         }
         if start_at is not None:
             data["start_at"] = int(start_at.timestamp())
+        if expire_by is not None:
+            data["expire_by"] = int(expire_by.timestamp())
         if upfront_amount > 0:
             # Razorpay calls this an add-on: a one-time amount charged at approval.
             price = await self.plan_price()
@@ -102,6 +111,30 @@ class RazorpayGateway:
                 }
             ]
         return self._parse(await self._call(self._client.subscription.create, data))
+
+    async def find_subscription(self, attempt: str, since: datetime) -> RemoteSubscription | None:
+        # Razorpay cannot search by notes, so the subscriptions created around then
+        # are listed and looked through. Only "not there" after reading all of them
+        # is an answer; anything else is "could not tell".
+        query = {
+            "from": int((since - FIND_MARGIN).timestamp()),
+            "to": int((since + FIND_WINDOW).timestamp()),
+            "count": FIND_PAGE,
+        }
+        for page in range(FIND_PAGES):
+            listing = await self._call(
+                self._client.subscription.all, {**query, "skip": page * FIND_PAGE}
+            )
+            items = listing.get("items") if isinstance(listing, dict) else None
+            if not isinstance(items, list):
+                raise BillingUnavailable("Razorpay sent an unexpected answer")
+            for entity in items:
+                notes = entity.get("notes") if isinstance(entity, dict) else None
+                if isinstance(notes, dict) and notes.get("attempt") == attempt:
+                    return self._parse(entity)
+            if len(items) < FIND_PAGE:
+                return None
+        raise BillingUnavailable("too many subscriptions to look through")
 
     async def fetch_subscription(self, subscription_id: str) -> RemoteSubscription:
         # The SDK's fetch takes a (here empty) query as its second argument.

@@ -1,7 +1,7 @@
 """The paid plan: Razorpay subscriptions for a number of seats, and the events about them."""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -33,9 +33,9 @@ class Subscription(Base):
     A subscription is for a fixed number of seats: Razorpay does not let the amount of
     a running subscription be changed for most payment methods. Changing the number
     of seats therefore creates a new subscription that starts when the running one's
-    paid-up cycle ends. As soon as the new one is approved, the running one is
-    cancelled at Razorpay, so it can never be charged again, and goes on counting
-    here until the cycle already paid for ends (`paid_through`).
+    paid-up cycle ends. Before the new one is created, the running one is cancelled
+    at Razorpay, so it can never be charged again, and goes on counting here until
+    the cycle already paid for ends (`paid_through`).
     """
 
     __tablename__ = "subscriptions"
@@ -71,6 +71,63 @@ class Subscription(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class CheckoutAttempt(Base):
+    """A subscription this server is about to create at Razorpay, written down
+    before Razorpay is asked.
+
+    Asking Razorpay and saving its answer cannot be one step. If the answer is lost
+    on the way back, or cannot be saved, Razorpay may hold a subscription we have
+    no row for. This row is what remains in that case: its id travels with the
+    request (the subscription's `notes.attempt`), so the subscription can be found
+    at Razorpay afterwards.
+
+    Three states, while `resolved_at` is empty:
+
+    - Not sent (`sent_at` empty). Razorpay has not been asked. Whoever holds the
+      organisation's billing lock may stop it (`stopped_at`): its checkout reads
+      the row again, with that lock held, straight before it asks.
+    - Sent (`sent_at` set). Razorpay was asked, or was about to be, and no answer
+      is on record. The subscription may exist. It can be approved until
+      `expire_by`, so until that has safely passed the attempt stays open and
+      Razorpay goes on being asked about it, whatever it answered before.
+
+    An attempt that was sent and has no subscription on record outlives its
+    organisation (`org_id` is then empty): deleting an account must not throw away
+    the one record a stray subscription can be found by. Such a row is deleted when
+    its subscription has been cancelled, or a few days after it could last have
+    been approved (`billing.settle_orphans`).
+    """
+
+    __tablename__ = "checkout_attempts"
+
+    # Sent to Razorpay with the subscription, to find it by.
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="SET NULL"), index=True
+    )
+    # What the subscription was to be, should its row have to be written afterwards.
+    seats: Mapped[int] = mapped_column(Integer)
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    upfront_amount: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str | None] = mapped_column(String(8))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # Saved (on a connection of its own) straight before Razorpay is asked, with
+    # the latest moment the subscription can be approved, as Razorpay is told it.
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expire_by: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # It must not go ahead: the admin cancelled, or a newer checkout replaced it.
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What Razorpay holds for it is settled: the subscription below, which has a
+    # row of its own; or nothing, because it was never sent, Razorpay refused, or
+    # the time in which it could be approved is over.
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    razorpay_subscription_id: Mapped[str | None] = mapped_column(String(64))
 
 
 class BillingEvent(Base):

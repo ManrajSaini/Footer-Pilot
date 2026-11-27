@@ -19,7 +19,7 @@ excluding people.
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import Select, case, func, select
+from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -59,8 +59,19 @@ def included() -> tuple:
     return (Employee.status == EmployeeStatus.ACTIVE, Employee.excluded.is_(False))
 
 
+def needs_seat() -> tuple:
+    """Included, and with a Gmail mailbox that can hold a signature.
+
+    This is what a seat pays for. Someone the directory lists without a mailbox is
+    still included (a run reports them as skipped, with the reason) but takes no
+    seat and no place within the free limit.
+    """
+    return (*included(), Employee.has_mailbox.is_(True))
+
+
 def covered_ids(org_id: uuid.UUID) -> Select:
-    """Ids of the included employees this organisation's plan covers.
+    """Ids of the employees this organisation's plan covers, out of those who need
+    a seat.
 
     The limit is read from the organisation's row inside the query (the same rule as
     `seat_limit`), so callers only need the organisation's id.
@@ -81,15 +92,19 @@ def covered_ids(org_id: uuid.UUID) -> Select:
     )
     return (
         select(Employee.id)
-        .where(Employee.org_id == org_id, *included())
+        .where(Employee.org_id == org_id, *needs_seat())
         .order_by(Employee.applied_hash.is_(None), Employee.created_at, Employee.email, Employee.id)
         .limit(limit)
     )
 
 
 def eligible(org_id: uuid.UUID) -> tuple:
-    """Conditions for "gets the company signature": included, and covered by the plan."""
-    return (*included(), Employee.id.in_(covered_ids(org_id)))
+    """Conditions for "a run handles this person": included, and either covered by
+    the plan or without a mailbox (handled only to report why they were skipped)."""
+    return (
+        *included(),
+        or_(Employee.has_mailbox.is_(False), Employee.id.in_(covered_ids(org_id))),
+    )
 
 
 @dataclass(frozen=True)
@@ -98,7 +113,7 @@ class Coverage:
 
     plan: str
     limit: int  # the free plan's limit, or the seats paid for
-    included: int
+    included: int  # employees who need a seat
 
     @property
     def covered(self) -> int:
@@ -111,10 +126,21 @@ class Coverage:
 
 
 async def count_included(session: AsyncSession, org_id: uuid.UUID) -> int:
+    """How many employees need a seat."""
     result = await session.execute(
-        select(func.count()).select_from(Employee).where(Employee.org_id == org_id, *included())
+        select(func.count()).select_from(Employee).where(Employee.org_id == org_id, *needs_seat())
     )
     return result.scalar_one()
+
+
+async def is_covered(session: AsyncSession, employee: Employee) -> bool:
+    """Whether the plan covers this person right now."""
+    result = await session.execute(
+        select(Employee.id).where(
+            Employee.id == employee.id, Employee.id.in_(covered_ids(employee.org_id))
+        )
+    )
+    return result.scalar_one_or_none() is not None
 
 
 async def coverage(session: AsyncSession, organization: Organization) -> Coverage:
@@ -152,7 +178,7 @@ async def refresh_coverage(session: AsyncSession, organization: Organization) ->
     for employee in rows.scalars():
         marked = employee.apply_status == ApplyStatus.OVER_LIMIT
         is_included = employee.is_active and not employee.excluded
-        if is_included and employee.id not in covered:
+        if is_included and employee.has_mailbox and employee.id not in covered:
             if not marked:
                 employee.apply_status = ApplyStatus.OVER_LIMIT
                 employee.apply_error = OVER_LIMIT_REASON

@@ -117,9 +117,12 @@ def _validate_email(value: str) -> str:
     return value
 
 
-def text(max_length: int) -> type[str]:
-    """A cleaned, length-limited string type."""
-    return Annotated[str, BeforeValidator(clean_text), Field(max_length=max_length)]  # type: ignore[return-value]
+# Cleaned, length-limited strings. Written out as named types (not built by a function
+# call inside an annotation) so that type checkers can read them.
+Text40 = Annotated[str, BeforeValidator(clean_text), Field(max_length=40)]
+Text80 = Annotated[str, BeforeValidator(clean_text), Field(max_length=80)]
+Text120 = Annotated[str, BeforeValidator(clean_text), Field(max_length=120)]
+Text160 = Annotated[str, BeforeValidator(clean_text), Field(max_length=160)]
 
 
 Color = Annotated[str, BeforeValidator(_validate_color)]
@@ -159,10 +162,10 @@ class FieldToggles(_Model):
 
 
 class Company(_Model):
-    name: text(80) = ""
-    tagline: text(120) = ""
-    address: text(160) = ""
-    phone: text(40) = ""
+    name: Text80 = ""
+    tagline: Text120 = ""
+    address: Text160 = ""
+    phone: Text40 = ""
     website_url: OptionalHttpUrl = None
 
 

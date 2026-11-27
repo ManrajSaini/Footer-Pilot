@@ -44,11 +44,19 @@ async def sign_in(session: AsyncSession, identity: GoogleIdentity) -> User:
         await session.execute(select(User).where(User.google_sub == identity.sub))
     ).scalar_one_or_none()
     if user is None:
-        # Same address under a new Google account id (for example after dev login, or
-        # an account that was recreated). The Workspace admin controls who holds it.
+        # Same address under a different Google account: the account was deleted and
+        # made again, or the address was given to someone else. Google's account id
+        # (`sub`) is who a person is; an address is only where their mail goes.
         user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
         if user is not None:
-            logger.info("rebinding google account user_id=%s", user.id)
+            # The row now stands for the new account, so sessions of the earlier one
+            # stop working. Nothing else changes. If the earlier account owned the
+            # organisation, ownership stays recorded against that account
+            # (`owner_google_sub`), so this one is not the owner and gets no access
+            # until it passes the same super-admin check (see `verify_connection`
+            # with `take_over`). The organisation itself is left exactly as it is:
+            # an ordinary employee who was given the address cannot pause it.
+            logger.warning("address now belongs to another google account user_id=%s", user.id)
             user.google_sub = identity.sub
 
     if user is None:

@@ -10,6 +10,14 @@
   {% if not organization.is_connected %}
   <div class="mt-6 rounded-xl border border-red-200 bg-red-50 p-5" role="alert">
     <h2 class="font-semibold text-red-900">FooterPilot is disconnected from your Google Workspace</h2>
+    {% if just_disconnected == "stopped" %}
+    <p class="mt-1 text-sm font-medium text-red-900">Everything has stopped: no mailbox will be changed from now on.</p>
+    {% elif just_disconnected == "finishing" %}
+    <p class="mt-1 text-sm font-medium text-red-900">
+      No new work will start. A few mailbox updates that were already under way may
+      still finish in the next minute.
+    </p>
+    {% endif %}
     <p class="mt-1 text-sm text-red-900">
       Signatures already in place stay as they are, but new hires and changes are not
       being applied. If you did not disconnect it yourself in Settings, the entry was

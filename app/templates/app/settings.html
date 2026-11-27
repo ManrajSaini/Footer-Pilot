@@ -111,6 +111,10 @@
         <p class="mt-1">
           {{ mailboxes | capitalize }} {{ "has" if signed_count == 1 else "have" }} the FooterPilot signature.
           This takes it out of Gmail for all of them, so their emails carry no signature.
+          {% if left_alone_count %}
+          In {{ left_alone_count }} of them the person has since changed it; those are
+          left alone unless you choose otherwise on the progress page.
+          {% endif %}
         </p>
         {% elif is_live %}
         <p class="mt-1">
@@ -184,6 +188,8 @@
       <ul class="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-slate-600">
         {% if signed_count %}
         <li>The signature in Gmail is emptied for everyone FooterPilot gave one to. Their new emails will have <strong class="text-slate-900">no signature</strong>.</li>
+        <li>FooterPilot checks each mailbox first. A signature a person has changed
+          themselves since is left alone, and listed afterwards so you can decide.</li>
         <li>A signature someone had before FooterPilot cannot be brought back.</li>
         {% endif %}
         <li>FooterPilot stops applying the signature: new hires get nothing, and nothing is re-applied each day.</li>

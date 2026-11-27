@@ -12,7 +12,13 @@ from app.models import Organization, User
 from app.services import accounts
 from app.services.connection import VerifyResult, verify_connection
 from app.tasks.sync import request_sync
-from app.web.deps import APP_HOME_PATH, AccessDenied, current_org, require_member
+from app.web.deps import (
+    APP_HOME_PATH,
+    AccessDenied,
+    current_org,
+    require_member,
+    require_user,
+)
 from app.web.employees import sync_context
 from app.web.templating import templates
 
@@ -33,6 +39,11 @@ FAILURE_MESSAGES: dict[VerifyResult, tuple[str, str]] = {
         "This account is not a Workspace super admin",
         "Only a super admin can connect a domain. Sign out and sign in with a super admin "
         "account, or ask your Google Workspace admin to complete this step.",
+    ),
+    VerifyResult.WRONG_WORKSPACE: (
+        "This domain has moved to another Google Workspace account",
+        "FooterPilot was connected to a different Google Workspace account for this domain, "
+        "so it cannot be taken over here. Please contact us and we will sort it out.",
     ),
     VerifyResult.UNAVAILABLE: (
         "The check with Google did not complete",
@@ -85,6 +96,36 @@ async def verify(
         request,
         "app/_verify_result.html",
         {"title": title, "explanation": explanation, "user": user},
+    )
+
+
+@router.post("/app/setup/take-over", response_class=HTMLResponse)
+async def take_over(
+    request: Request,
+    user: User = Depends(require_user),  # not a member yet: that is the point
+    session: AsyncSession = Depends(get_session),
+    google: GoogleGateways = Depends(get_google),
+) -> Response:
+    """Another super admin of the domain becomes the owner (the first one has left,
+    for example). They prove it exactly as the first owner did."""
+    organization = user.organization
+    if organization.owner_user_id is None or user.owns(organization):
+        return RedirectResponse(APP_HOME_PATH, status_code=303)
+
+    result = await verify_connection(session, google, user, take_over=True)
+    if result is VerifyResult.CONNECTED:
+        return RedirectResponse(APP_HOME_PATH, status_code=303)
+
+    title, explanation = FAILURE_MESSAGES[result]
+    return templates.TemplateResponse(
+        request,
+        "app/already_setup.html",
+        {
+            "user": user,
+            "owner_email": await accounts.owner_email(session, organization),
+            "error": (title, explanation),
+        },
+        status_code=403,
     )
 
 

@@ -538,16 +538,19 @@ async def sync_and_run(db: Database, run_jobs, org_id) -> None:
 
 async def test_first_sync_after_publishing_gives_everyone_the_signature(db, scripted, run_jobs):
     owner, _, gmail = scripted
-    # make_live synced before publishing, so nobody has a signature yet.
+    # make_live synced before publishing, so a design is live and nobody has it yet:
+    # the state a lost "Apply to everyone" leaves behind. Nothing changed in the
+    # directory, and the sync still brings every mailbox up to date.
     await sync_and_run(db, run_jobs, owner.org_id)
-    assert gmail.writes == []  # an unchanged directory triggers no deployment
-
-    await run(db, run_jobs, owner.org_id)
     assert sorted(gmail.written_to) == [
         "admin@acme.test",
         "james.okafor@acme.test",
         "priya.raman@acme.test",
     ]
+
+    # With everything in place, a further sync writes nothing.
+    await sync_and_run(db, run_jobs, owner.org_id)
+    assert len(gmail.writes) == 3
 
 
 async def test_new_hire_gets_a_signature_after_the_next_sync(db, scripted, run_jobs):

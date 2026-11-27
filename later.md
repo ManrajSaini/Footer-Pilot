@@ -68,14 +68,70 @@ shows employees how. Two ways other products remove the per-person step:
   emails already sent. "Remove the signature from everyone" now covers the mailboxes;
   for emails already sent, the option is to keep the redirect records (they hold only a
   destination address) and the images for a year after deletion.
+- **Leaving in one step.** Delete account could offer to remove the signature from every
+  mailbox first, instead of the admin doing the two steps in order.
 - **Rate limits shared between instances.** They are held in memory by one web process.
   Running several web instances needs them in the database or a cache.
 - **Telling customers about changes** to the terms, the privacy policy or prices. V1 sends
   no email and has no in-app notice.
 - **A stricter script policy.** Alpine.js has a build that needs no `'unsafe-eval'`, at the
   cost of moving the expressions in the templates into script files.
-- **Worker health in `/healthz`**, so the host can alert when the worker stops, instead of
-  someone noticing that the heartbeat lines have stopped.
+
+## Left open after the launch-readiness reviews (2026-11-26 and 27)
+
+Nine review rounds were worked through (`plan.md`, section 19). None of these blocks
+V1; each is a known limit or a decision that could be revisited.
+
+- **Which design revision each mailbox received.** Every run now keeps a list of its
+  mailboxes and what became of each (`deployment_items`; kept for a week for runs that
+  apply). The page of a run that applies still shows each person's latest result, and
+  its counts mean "brought up to date", not "received revision N". Showing the run's
+  own list, and recording the revision, would make those reports exact. Runs are
+  deliberately not pinned to a design revision (`plan.md`, section 19).
+- **A change of seats that is not paid for leaves the plan cancelled.** The running
+  subscription is cancelled before the new one is created, so that Razorpay never
+  holds two. Walking away from the payment therefore ends the plan with the paid
+  month unless the admin buys again. Razorpay's update API, where the payment method
+  allows it, would change the seats without any of this. A reminder before the paid
+  month ends would also help (V1 sends no email).
+- **Overriding several excluded people at once.** "Remove anyway" is per person.
+- **Finding a lost subscription without listing.** Razorpay cannot search by notes,
+  so a subscription whose answer was lost is found by listing those created around
+  the attempt (ten minutes before to an hour after, up to 2,000) and reading their
+  notes. If Razorpay adds an idempotency key for creating subscriptions, use that
+  instead.
+- **A stricter rule after a checkout that got no answer.** Today the admin may buy
+  again one minute after a request to Razorpay that was never answered, while the
+  earlier attempt goes on being looked for (and is cancelled if it turns up). The
+  stricter rule, creating nothing until the earlier attempt could no longer be
+  approved, keeps a paying customer waiting for up to an hour. It is a one-line
+  change in `_settle_attempts` if experience with real Razorpay calls for it.
+- **Old checkout attempts are never pruned** for accounts that still exist. A row
+  per checkout is small, but a clean-up of attempts that were closed long ago
+  (as already happens for deleted accounts) would keep the table tidy.
+- **A dashboard for billing recovery.** Open attempts, subscriptions waiting to be
+  cancelled and events not applied yet are only visible in the database and the
+  log. The internal admin panel above is the place for them.
+- **Mailbox writes are not exactly-once.** If a worker dies after Gmail accepted a
+  write and before the result was saved, the job runs again and writes the same
+  content. Counts stay right and the mailbox ends up the same, so this is accepted;
+  recording an intent before each write would remove the repeat.
+- **A database lock that needs no second connection.** Saving "Razorpay is being
+  asked" uses a connection from a small pool of its own, because the request's own
+  connection must keep the billing lock. A lock held across commits would do away
+  with that, at the cost of having to release it by hand on every path.
+- **Writes after an address changes hands.** Removing asks Google who holds an address
+  now. Applying does not, so for up to an hour a newcomer who was given a leaver's
+  address could receive the signature with the leaver's details, until the next sync.
+- **Type checking as a gate.** `pyright` still reports about 45 findings in the app
+  (mostly ORM and enum typing). Clean them up, then add it to CI.
+- **Retention.** Click counts and old photo versions are kept until the account is
+  deleted. Decide whether to delete click counts after a fixed time.
+- **Service-account key.** One key signs for every customer. Look at keyless signing,
+  and at the least keep staging and production on separate service accounts and practise
+  replacing the key.
+- **Ownership by more than one person.** Today another super admin can take over, and the
+  earlier owner loses access. Several admins at once is the V2 item above.
 
 ## Growth work (non-code or mostly content)
 

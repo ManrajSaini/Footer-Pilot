@@ -31,7 +31,7 @@ from app.signatures.render import (
     preview_document,
     render_signature,
 )
-from app.signatures.schema import HttpUrl, SignatureDesign, text
+from app.signatures.schema import HttpUrl, SignatureDesign, Text160
 from app.storage import Storage, get_storage
 from app.tasks.deploy import start_deployment
 from app.web.deps import current_org, require_member
@@ -60,7 +60,7 @@ class _Details(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target_url: HttpUrl
-    alt_text: text(160) = ""  # type: ignore[valid-type]
+    alt_text: Text160 = ""
 
 
 class _Rejected(Exception):

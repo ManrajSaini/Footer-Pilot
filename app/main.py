@@ -39,6 +39,7 @@ from app.web import (
 from app.web import (
     settings as settings_pages,
 )
+from app.web.accesslog import AccessLogMiddleware
 from app.web.csrf import csrf_protect
 from app.web.deps import register_access_handlers
 from app.web.errors import register_error_handlers
@@ -46,6 +47,7 @@ from app.web.security import SecurityHeadersMiddleware, security_headers
 from app.web.templating import STATIC_DIR
 
 SESSION_COOKIE = "fp_session"
+MAX_REQUEST_BYTES = 8 * 1024 * 1024
 SESSION_MAX_AGE = 14 * 24 * 60 * 60  # seconds
 
 
@@ -68,6 +70,13 @@ def create_app() -> FastAPI:
         title="FooterPilot",
         lifespan=lifespan,
         dependencies=[Depends(csrf_protect)],
+        # A ceiling on every request body, enforced before any form is parsed.
+        # Form parsing writes an uploaded file to disk before a route can look at
+        # its size, and the CSRF check parses a form even for a visitor who is not
+        # signed in; without this, anyone could make the server store an upload of
+        # any size. It is well above the largest upload accepted (2 MB), so a file
+        # that is a little too big still gets the page's own message.
+        max_body_size=MAX_REQUEST_BYTES,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -82,6 +91,7 @@ def create_app() -> FastAPI:
     )
     # Added last, so it wraps everything above and every route.
     app.add_middleware(SecurityHeadersMiddleware, headers=security_headers(settings))
+    app.add_middleware(AccessLogMiddleware)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     register_error_handlers(app)
     register_access_handlers(app)

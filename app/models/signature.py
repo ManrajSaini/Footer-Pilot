@@ -36,6 +36,10 @@ class Signature(Base):
     # Queries test this column with IS NULL to find organisations with nothing live.
     published_design: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set by "Remove the signature from everyone", cleared when a design is made
+    # live again. While it is set, a mailbox that still holds a signature written
+    # before this moment is one the removal has not reached yet.
+    removal_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

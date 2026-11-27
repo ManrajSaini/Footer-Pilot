@@ -190,8 +190,8 @@ async def test_banner_page_before_any_banner(client, designing):
 
 async def test_banner_page_states_how_many_mailboxes_change(client, live):
     page = (await client.get("/app/banner")).text
-    assert re.search(rf"<strong[^>]*>{ELIGIBLE} employees</strong>", page)
-    assert f"Update {ELIGIBLE} employees" in page
+    assert re.search(rf"<strong[^>]*>{WITH_MAILBOX} employees</strong>", page)
+    assert f"Update {WITH_MAILBOX} employees" in page
     # The test server keeps images locally, like a developer's machine.
     assert re.search(r"banner image will not load in\s+real email", page)
 

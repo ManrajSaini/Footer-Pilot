@@ -72,7 +72,7 @@ async def test_page_lists_the_synced_directory(app, client: AsyncClient, db, mak
 
     # The admin plus the eleven people in the fixture directory.
     assert "12 in your directory" in page
-    assert "11 will get the signature" in page  # everyone except the suspended one
+    assert "10 will get the signature" in page  # not the suspended one, nor the one without Gmail
     assert "1 suspended" in page
     for text in (
         "Priya Raman",
@@ -117,7 +117,7 @@ async def test_dashboard_shows_the_employee_count(app, client: AsyncClient, db, 
     sign_in(client, await synced_owner(app, db, make_owner))
     page = (await client.get("/app")).text
     assert 'href="/app/employees"' in page
-    assert "11 will get the signature" in page
+    assert "10 will get the signature" in page
 
 
 # --- Search ---------------------------------------------------------------------------
@@ -175,7 +175,7 @@ async def test_excluding_and_including_an_employee(app, client: AsyncClient, db,
     assert response.headers["HX-Trigger"] == "employee-toggled"
     assert (await employee(db, james.email)).excluded is True
     assert (
-        "10 will get the signature · 1 excluded" in (await client.get("/app/employees/counts")).text
+        "9 will get the signature · 1 excluded" in (await client.get("/app/employees/counts")).text
     )
 
     response = await client.post(url, data={"excluded": "false"}, headers=headers)

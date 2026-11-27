@@ -76,6 +76,14 @@ class Employee(Base):
 
     # Signature deployment state (filled in from Phase 5).
     applied_hash: Mapped[str | None] = mapped_column(String(64))
+    # The signature the last attempt tried to write, whether or not it worked.
+    # The hourly check uses it to try a failed or skipped mailbox again only when
+    # what should be written has changed since.
+    attempted_hash: Mapped[str | None] = mapped_column(String(64))
+    # What Gmail held for this mailbox straight after our last write, as Gmail
+    # returns it. Before removing a signature we read it again: if it is no
+    # longer this, the person has changed it and it is theirs to keep.
+    mailbox_hash: Mapped[str | None] = mapped_column(String(64))
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     apply_status: Mapped[str] = mapped_column(String(20), default=ApplyStatus.NEVER)
     apply_error: Mapped[str | None] = mapped_column(Text)

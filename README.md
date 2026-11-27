@@ -24,6 +24,7 @@ uv run python scripts/tailwind.py build   # build app/static/css/app.css
 | Run the web app (http://127.0.0.1:8000) | `uv run python -m app.cli web --reload` |
 | Run the background worker | `uv run python -m app.cli worker` |
 | Queue a test job (the worker logs it) | `uv run python -m app.cli ping` |
+| Read one mailbox's signature back from Gmail (read-only check) | `uv run python -m app.cli signature-check someone@yourdomain` |
 | Apply migrations | `uv run python -m app.cli migrate` |
 | Create a migration after changing models | `uv run alembic revision --autogenerate -m "describe change"` |
 | Rebuild CSS while editing templates | `uv run python scripts/tailwind.py watch` |
@@ -41,7 +42,13 @@ While it runs, the worker also acts on its own schedule (times in UTC):
 - **Every hour** it reads each connected organisation's Google directory. If a signature has been applied to everyone, new hires and people whose details changed get it straight after.
 - **Every day at 03:30** it re-applies the live signature to every included mailbox, for organisations with that setting on (Settings page, on by default).
 - **Every day at 02:00** it confirms each paid subscription with the payment provider, in case a notification from them never arrived (see Plans and billing).
-- **Every five minutes** it logs `worker heartbeat`, which shows it is alive.
+- **Every five minutes** it records a heartbeat, which `/healthz/worker` reads (see Error reporting and monitoring).
+- **Every ten minutes** it removes the stored images of accounts that were deleted.
+- **Every ten minutes** it asks Razorpay about checkouts that were sent and never answered (see "If Razorpay's answer is lost"), including those of accounts deleted since.
+- **Every ten minutes** it puts back in the queue any job that a worker was running when it was killed. Such a job would otherwise stay "running" for ever and block every later job for the same mailbox. A job that is run a second time this way does nothing if its result was already saved: every run keeps a list of its mailboxes, and each mailbox is written and counted once per run.
+- **Every day at 03:15** it deletes those lists for runs that applied the signature more than a week ago. Lists of removals are kept.
+
+After each hourly reading the worker also checks that every covered mailbox holds the signature it should, and updates the ones that do not. This repairs anything lost earlier (a worker that stopped half-way through "Apply to everyone", a plan change whose update never started), whether or not the daily re-apply is on. A mailbox that failed is tried again only when what should be written has changed since, so one that keeps refusing is not retried every hour. A "Remove from everyone" whose jobs were lost is finished too: each removal keeps its own list of mailboxes, and the ones it never reached are carried on with. The check does not look at what employees typed into Gmail themselves; undoing that is the daily re-apply's job.
 
 With `GOOGLE_MODE=real` these write to real mailboxes without anyone clicking anything. Stop the worker when you do not want that.
 
@@ -124,28 +131,53 @@ A click made while writing a message (on the signature in the draft) is counted 
 
 **Paid plan.** The admin buys a number of **seats**; one seat covers one employee, and the link is removed. It is a monthly Razorpay subscription for that many seats. Buying, changing and cancelling are on the Billing page; `/pricing` describes the plans (`PRICE_DISPLAY` is the text shown there, and the Billing page shows the per-seat price read from the Razorpay plan).
 
-On either plan, anyone included beyond what the plan covers is "over the plan limit": they are not written to, and the dashboard, the employees page and the designer say so. Who is covered follows a fixed order: people who already have the company signature, then whoever FooterPilot saw first, then by address. Excluding someone gives their place to the next person.
+On either plan, anyone included beyond what the plan covers is "over the plan limit": they are not written to, and the dashboard, the employees page and the designer say so. Who is covered follows a fixed order: people who already have the company signature, then whoever FooterPilot saw first, then by address. Excluding someone gives their place to the next person. A seat (or a place within the free limit) is only ever used by someone with a Gmail mailbox: a person the directory lists without one is reported as skipped and takes none.
 
 ### Changing the number of seats
 
-Razorpay does not let the amount of a running subscription be changed for most payment methods (see below), so a change of seats is a new subscription that takes over at the next renewal:
+Razorpay does not let the amount of a running subscription be changed for most payment methods (see below), so a change of seats is a new subscription that starts billing at the next renewal. Razorpay never holds two subscriptions that could be charged: the running one is cancelled first, and the new one is only created once Razorpay has confirmed that.
 
-1. The admin enters the new number and sees the price before anything is created.
-2. They approve a new subscription in the payment window. Its billing starts when the month already paid for ends. As soon as it is approved, FooterPilot cancels the old subscription at Razorpay, so it can never be charged again, and keeps the seats already paid for on its own side until that month ends. Razorpay therefore never holds more than one subscription that could be charged.
-3. **More seats:** the extra seats are charged at approval for a full month each, whatever day of the cycle it is, and are covered as soon as that payment goes through. Adding 100 seats on the 2nd costs 100 seats today; they are never free.
-4. **Fewer seats:** nothing extra is charged. The seats already paid for stay until the renewal, then the lower number applies.
+1. The admin enters the new number and sees the price, and a notice of what continuing does, before anything is created or cancelled.
+2. When they continue, FooterPilot cancels the running subscription at Razorpay (and one already approved for the next cycle, if there is one). If Razorpay does not confirm it, nothing else happens and the admin is asked to try again. The month already paid for is kept on FooterPilot's side (`subscriptions.paid_through`), so the plan and its seats stay as they are.
+3. Then the new subscription is created and the payment window opens. Its billing starts when the month already paid for ends.
+4. **More seats:** the extra seats are charged at approval for a full month each, whatever day of the cycle it is, and are covered as soon as that payment goes through. Adding 100 seats on the 2nd costs 100 seats today; they are never free.
+5. **Fewer seats:** nothing extra is charged. The seats already paid for stay until the renewal, then the lower number applies.
 
-Cancelling the paid plan works the same way: every subscription is cancelled at Razorpay at once (including a change of seats that was waiting for the renewal), and the plan and its seats stay in place until the end of the month paid for.
+**If the payment is not completed**, the plan is left cancelled: it runs until the month paid for ends and then returns to free, unless the admin buys again before that. The notice in step 1 says so, the Billing page shows it afterwards ("cancelled to make way for the change of seats you started"), and the unpaid attempt can be paid for an hour or cancelled from that page. This is the price of never having two subscriptions. The same happens if Razorpay fails between steps 2 and 3: the cancellation is already on record, with the paid month kept, and buying again carries on.
+
+**The switch.** `SEAT_CHANGES_ENABLED` is `false` by default: the Billing page then tells paying customers to write to you, and the server refuses a change. Buying the plan, cancelling it and buying again after a cancellation always work. A change makes the same two calls to Razorpay as cancelling and buying again, each of which has been checked in test mode on its own; the two in a row have only run against the fake gateway. Set it to `true` once you have watched one change go through with Razorpay test keys (launch checklist).
+
+If Razorpay should ever hold two live subscriptions all the same (the app no longer creates that state, but an event from Razorpay could describe it), the Billing page says that an earlier subscription is still being cancelled, the worker keeps trying to cancel the older one (every ten minutes for six hours, then daily), and within 48 hours of a charge it logs an error ("two subscriptions are about to be charged"), which reaches Sentry.
+
+**If Razorpay's answer is lost.** Asking Razorpay for a subscription and saving its answer cannot be one step, so each checkout is written down first (`checkout_attempts`) and its id is sent along in the subscription's notes. If the answer never arrives, or cannot be saved, Razorpay may hold a subscription FooterPilot has no record of. Nobody was shown its payment window and it expires within the hour, but it is not left to that: before anything else is created for the organisation, Razorpay is asked for the subscription carrying that id, and if it exists it is recorded and cancelled. While Razorpay cannot be asked, nothing new is created. "Cancel", deleting the account, and the worker every ten minutes ask in the same way. Should Razorpay ever report such a subscription as paid, it is recorded and the customer gets the plan. Once such a subscription has been found, its id is kept on the attempt, and the attempt is closed only when Razorpay has confirmed the cancellation: if the cancellation fails, the worker tries again every ten minutes, by that id, without needing the list.
+
+"Razorpay shows nothing" is not taken as proof that nothing exists, because nothing says a new subscription appears in Razorpay's list at once. That FooterPilot is asking Razorpay is saved straight before it asks, together with the last moment the subscription could be approved. An attempt that was sent and never answered therefore stays open, and is asked about again and again, until ten minutes after that moment; only then is it closed. In the meantime:
+
+- For the first minute after the failed request no new subscription is created, and the admin is told to try again in a minute. That is guidance for retrying (our request gives up after 20 seconds, and Razorpay may still be carrying it out), not a guarantee.
+- After that minute the admin can buy again, while the earlier attempt goes on being checked. If its subscription turns up later, it is recorded and cancelled. **This is a choice**: the stricter alternative, creating nothing until the earlier attempt's window has closed, would keep a customer who wants to pay waiting for up to an hour after a Razorpay timeout, to guard against a subscription nobody has been shown a payment window for.
+- Saving "Razorpay is being asked" uses a second database connection, because the first one must keep the organisation's billing lock. That connection comes from two set aside for the purpose (`side_session` in `app/db.py`), not from the web server's ordinary pool, so a busy pool cannot hold a checkout up and checkouts cannot starve each other. Each web process can therefore open two connections more than its pool.
+- A checkout that was written down and stopped before it asked Razorpay (a restart, or "Cancel" in another tab) left nothing there, and holds nothing up.
+
+Cancelling the paid plan works the same way: every subscription that has not ended is cancelled at Razorpay at once (including a change of seats that was waiting for the renewal), and the plan and its seats stay in place until the end of the month paid for. A checkout that is under way in another tab is stopped too: it creates nothing once "Cancel" has returned.
+
+Cancel also covers subscriptions that give no plan but are still open at Razorpay: a payment that was started and never finished, and a subscription that stopped after failed payments or was paused (Razorpay starts such a one again if a payment goes through). The Billing page shows a notice with a "Cancel this payment" or "Close it" button for these, also on the free plan.
+
+Buying the plan when none is running closes those first as well: before a new subscription is created, every older one that has not ended at Razorpay is cancelled there, and if Razorpay does not confirm it, nothing new is created and the customer is asked to try again. So a first purchase, or buying again after a plan lapsed, never leaves an older subscription that could start charging again.
 
 FooterPilot never uses Razorpay's "cancel at the end of the cycle". Razorpay accepts that request but shows no sign of it afterwards, in its API or its dashboard (the subscription still lists a next charge), so it could not be verified. Time that was paid for is recorded in `subscriptions.paid_through` instead, and the daily check ends the paid plan once it has passed.
 
 ### How the plan changes
 
 - The plan and the seats change only when Razorpay reports a subscription's state: in a signed webhook (`POST /webhooks/razorpay`), or in answer to a question this server asks Razorpay. The checkout's success message is verified and then followed by such a question; it never sets anything by itself. Prices are worked out on the server from Razorpay's plan, never taken from the browser.
-- After a payment the Billing page keeps asking Razorpay for up to ten minutes, so a late webhook (or none, on a development machine) does not leave it waiting.
+- The webhook only checks the signature and stores the event, then answers; Razorpay expects an answer within five seconds. The worker applies the event (the `billing` queue). An event that was stored but never applied is handed to the worker again when Razorpay repeats it, and by the daily check.
+- After a payment the Billing page keeps asking Razorpay for up to ten minutes, so a late webhook (or none, on a development machine) does not leave it waiting. After that it stops and says the payment is not confirmed yet.
+- All billing actions for one organisation run one at a time, so a double click, a webhook and the daily check cannot interleave. A subscription's record is never deleted, and it is only marked as ended when Razorpay says so.
+- Only one payment attempt is knowingly left open. Starting another first cancels the earlier one at Razorpay, and if that is not confirmed, no new one is created. Each attempt can be approved for one hour, then expires at Razorpay (without an expiry Razorpay keeps it payable for 30 years). The one exception is a request to Razorpay that got no answer: a minute later the admin may start another, while the first is still being looked for (see "If Razorpay's answer is lost").
+- Cancelling the plan also closes an attempt that is waiting for payment, and is not reported as done unless Razorpay confirms every cancellation.
+- What is known about a subscription carries a time: when Razorpay created the webhook event, or when Razorpay was asked. Older news is ignored, so a webhook that arrives late cannot undo a newer answer.
 - Every change of plan or seats rewrites the signatures of the employees now covered. After a downgrade, people over the limit keep the signature they had; it is no longer updated.
 - A failed renewal keeps the paid plan while Razorpay retries, and returns the organisation to free when the retries run out.
-- Once a day (02:00 UTC) the worker confirms each live subscription with Razorpay, which repairs a missed webhook, and returns an organisation to the free plan when the time it paid for has run out.
+- Once a day (02:00 UTC) the worker confirms each live subscription with Razorpay, which repairs a missed webhook, and returns an organisation to the free plan when the time it paid for has run out. It also asks about every unpaid attempt until Razorpay says it has ended, which finds a first payment that neither the webhook nor the browser reported.
 - Billing dates are shown in the viewer's own time zone (from the browser), so they match what the payment provider and the bank show.
 - Stored webhook events keep only the subscription part. Card, email and phone details of the payer are dropped.
 
@@ -176,28 +208,54 @@ Checks in Razorpay test mode:
 | Gateway calls: create, fetch, cancel now, read the plan's price, refusals turned into messages | Work (2026-11-25) |
 | Creating a subscription with a future start and an upfront amount | Accepted by Razorpay (2026-11-25) |
 | Adding seats through Checkout: the upfront amount is what is charged at approval | Yes (2026-11-25): going from 4 to 5 seats, Razorpay's window asked for ₹99, and the fifth seat was covered once paid |
-| After a seat change the old subscription shows as Cancelled in Razorpay | Yes (2026-11-26) |
+| After a seat change the old subscription shows as Cancelled in Razorpay | Yes (2026-11-26), with the order used then: cancelled when the new one was approved. Since 2026-11-27 it is cancelled before the new one is created; that order is not yet run |
 | A charge on the new subscription, started with "Charge this now" in Razorpay's dashboard | Works (2026-11-26): ₹495 for 5 seats was charged, the subscription became active and the Billing page was correct. The payment showed as waiting for a while before it completed |
 | Choosing fewer seats | The Billing page says the change starts at the renewal with nothing to pay today (2026-11-26). The small refunded amount in Razorpay's window was not recorded |
 | Cancelling: the subscription is Cancelled in Razorpay at once, and the Billing page says the paid plan lasts until the paid month ends | Yes (2026-11-26) |
 | Buying again after cancelling | Works (2026-11-26) |
 | The payment window lets the admin enter another email and a phone number | Yes (2026-11-26) |
+| A subscription created with an expiry (`expire_by`), with and without a future start | Accepted and stored as sent; an unpaid one can be cancelled (2026-11-27) |
+| Listing subscriptions with the query that looks for a lost one (`from`, `to`, `count`, `skip`) | Accepted, and each listed subscription carries its notes (2026-11-27, read-only) |
+| A change of seats with the running subscription cancelled first, paid and abandoned | not yet run (fake gateway and automated tests only) |
+| A subscription whose answer was lost is found by its attempt id and cancelled | not yet run (fake gateway and automated tests only) |
 | The webhook reaches the app | not yet run (needs a public address) |
 | A renewal on its real date, successful and failed | not yet run |
 | The return to free when a cancelled plan's paid month runs out | not yet run (automated tests only) |
+
+## Who owns an organisation
+
+The owner is the Google account that passed the connection check, identified by Google's account id, not by its email address.
+
+- If the owner's address later signs in as a different Google account (the account was deleted and recreated, or the address was given to someone else), that account does not inherit the organisation and gets no access. Nothing else changes: the organisation stays connected and keeps running. The new account can take over only as below.
+- A session belongs to the Google account that started it. It stops working if the user record is later bound to another account.
+- A super admin of the same domain can take over from the "already set up" page (for example when the owner has left). They pass the same check with Google, it must be the same Google Workspace account the organisation was connected to, and the earlier owner loses access at once.
 
 ## Settings and leaving
 
 The Settings page holds the organisation's name, the daily re-apply switch, the click counting switch, and three ways to leave. Only the admin who connected the domain can reach it. It stays reachable while the domain is disconnected.
 
-- **Remove the signature from everyone** empties the signature in Gmail for every mailbox FooterPilot wrote one to, and switches the signature off so that nothing automatic (the hourly sync, the daily re-apply, a plan change) puts it back. The design stays as a draft, and "Apply to everyone" makes it live again. A progress page follows the run and lists any mailbox that still has the signature, with a "Try again" button. Mailboxes FooterPilot never wrote to are not touched, and a signature someone had before FooterPilot cannot be restored. It needs the connection to Google, and it is refused while another run is writing mailboxes.
-- **Disconnect** stops the hourly directory reading and every signature update, and stops a run that is under way. Nothing is deleted and no mailbox is touched. A paid plan keeps running, so cancel it on the Billing page first if needed. Verifying again in the setup wizard reconnects. Google's own access is removed separately, in the Admin console.
-- **Delete account** asks the admin to type the domain, then:
-  1. cancels every subscription at Razorpay that has not ended, including one that was never paid. If Razorpay cannot be reached, nothing is deleted and the admin is told to try again;
+- **Remove the signature from everyone** empties the signature in Gmail for every mailbox FooterPilot wrote one to, and switches the signature off so that nothing automatic (the hourly sync, the daily re-apply, a plan change) puts it back. The design stays as a draft, and "Apply to everyone" makes it live again. A progress page follows the run and lists any mailbox that still has the signature, with a "Try again" button. "Try again" goes only to the mailboxes that run failed on or did not reach: it does not switch the signature off again, and it touches no other mailbox. A removal is for the signature that was in the mailbox when it was asked for: if a mailbox is written again before its turn comes (an "Apply to me", for example), the newer signature is left where it is. Mailboxes FooterPilot never wrote to are not touched, and a signature someone had before FooterPilot cannot be restored. It needs the connection to Google, and it is refused while another run is writing mailboxes.
+  Before a mailbox is emptied (here, and when someone is excluded) three things are checked: our record still stands for that address; Google, asked at that moment, says the address still belongs to the same account; and the signature Gmail holds is the one FooterPilot wrote (after every write FooterPilot reads the signature back and keeps a fingerprint of it). A signature the person has changed is left alone and listed on the progress page, where the admin can choose to remove it anyway. That choice covers the mailboxes listed there as left alone and no others, and only as long as they have not been written since (if the signature is applied again and the person changes it again, the earlier page no longer offers it): each removal stores its own list of mailboxes, a removal job does nothing for a mailbox that is not on it, and "Remove from everyone" itself never overrides. For one excluded person the same choice is "Remove anyway" in their row on the Employees page. If the removal's jobs are lost, the hourly check finishes it from that list.
+  Signatures written before FooterPilot kept fingerprints (before 2026-11-27) cannot be told apart from changed ones, so a removal lists them as left alone and the admin confirms. Do not run "Apply to everyone" just to get fingerprints: it also overwrites what employees typed themselves.
+- **Disconnect** stops the hourly directory reading and every signature update, and stops a run that is under way. It waits up to 45 seconds for writes that are already talking to Google, and no write starts after it returns. That holds for every write, including "Apply to me only", which waits for a Disconnect that is under way and then writes nothing. The dashboard then says either that everything has stopped, or, if that wait ran out, that a few writes may still be finishing. Nothing is deleted and no mailbox is touched. A paid plan keeps running, so cancel it on the Billing page first if needed. Verifying again in the setup wizard reconnects. Google's own access is removed separately, in the Admin console.
+- **Delete account** asks the admin to type the domain, then, with the organisation's billing locked so that no checkout can start meanwhile:
+  1. cancels every subscription at Razorpay that has not ended, including one that was never paid, and waits for Razorpay to confirm each. If one is not confirmed, nothing is deleted and the admin is told to try again. A checkout that was sent to Razorpay and never answered is asked about first; if Razorpay cannot say what became of it, its record (an id, a number of seats and times; nothing that says whose it was) is kept after the deletion, the worker goes on asking, and cancels the subscription if one turns up. If nothing has turned up when the subscription could no longer be approved (80 minutes at most), the record is closed and kept three more days, because Razorpay can still deliver an event about it for a day; such an event reopens it. Then it is deleted, unless an event that names it has been accepted and is still waiting for the worker: Razorpay does not send an accepted event again, so the record waits for it. If the subscription is known (it was found, or a signed event from Razorpay named it), the record is kept for as long as it takes Razorpay to confirm that the subscription has ended;
   2. deletes the organisation and everything that belongs to it (users, employees, design, banner, links, click counts, deployments, subscriptions);
-  3. removes its stored images (the folder `orgs/<organisation id>/`). If that fails the account is still gone, and the folder name is logged as an error so the files can be removed by hand.
+  3. records, in the same transaction as step 2, that its stored images (the folder `orgs/<organisation id>/`) must be removed. The worker sweeps that folder every ten minutes for a day, so a storage outage, a lost job or a photo uploaded by a sync that was still running cannot leave images behind. A sweep that keeps failing is logged as an error once an hour. Copies can stay in caches outside our control (30 days for images stored from now on; images stored before 2026-11-26 were marked cacheable for a year).
 
 Disconnecting and deleting do not touch mailboxes, so the order for a customer who wants the signatures gone is: remove the signature from everyone, then disconnect or delete. If signatures are still in mailboxes when an account is deleted, their logo, photos and banner stop loading and counted links stop opening; the confirmation says how many mailboxes are affected and points to the removal. In emails already sent, images and counted links stop working after a delete whatever was done first. Stored webhook events (`billing_events`) are kept as the record of payments; they hold a subscription's state and no personal details.
+
+Checks. All three were run in a browser in fake mode on a scratch database (2026-11-26). On the real test domain:
+
+| Check | Result |
+|---|---|
+| `python -m app.cli signature-check <address>` after applying: Gmail returns the stored signature unchanged | not yet run. Removal relies on this; if it says NO, removal leaves every signature alone and asks the admin |
+| A person edits their signature in Gmail, then is excluded: it is left as it is | not yet run |
+| Remove the signature from everyone: a new email in each Gmail has no signature | not yet run |
+| After removing, the next hourly sync and the daily re-apply leave the mailboxes empty | not yet run |
+| "Apply to everyone" after a removal puts the signature back for everyone included | not yet run |
+| Disconnect, then reconnect through the wizard | not yet run |
+| Delete account: rows gone, stored images gone, Razorpay subscriptions cancelled | not yet run |
 
 ## Security
 
@@ -212,6 +270,7 @@ Every response carries these headers (`app/web/security.py`):
 | `Referrer-Policy` | `strict-origin-when-cross-origin` (the click redirect sends `no-referrer`) |
 | `Permissions-Policy` | No geolocation or microphone |
 | `Cache-Control: no-store` | On everything under `/app`, `/auth` and `/dev` |
+| `Cache-Control: public, max-age=31536000, immutable` | On `/static` files asked for with their content hash (`?v=...`), which is how every page links to them |
 
 Two things to know before changing a template:
 
@@ -220,7 +279,9 @@ Two things to know before changing a template:
 
 Other measures:
 
-- The session cookie is `HttpOnly` and `SameSite=Lax`, and `Secure` in production. It holds the user id and the CSRF token, nothing else.
+- The session cookie is `HttpOnly` and `SameSite=Lax`, and `Secure` in production. It holds the user id, the Google account id it was started by, and the CSRF token.
+- No request body may exceed 8 MB. The limit is applied before any form is parsed, including for visitors who are not signed in. Uploads above 2 MB are also stopped in the browser with a message.
+- The request log has one line per request with the method, path, status and time. It never has the query string (which can hold a sign-in code, an employee id or a search) or the visitor's address. Uvicorn's own access log is switched off for that reason. The hosting provider's proxy keeps its own logs, which the app does not control.
 - Rate limits, per client address and held in memory by the web process:
 
   | Where | Limit | Over the limit |
@@ -242,7 +303,7 @@ Other measures:
 
 - **Sentry** is off unless `SENTRY_DSN` is set. When on, the web process and the worker report unhandled errors and anything logged at ERROR level, such as a failed background job. Reports carry the stack trace and recent log lines only: cookies, headers, query strings, request bodies, local variables and database values are all switched off (`app/observability.py`).
 - **Worker heartbeat.** Every five minutes the worker logs `worker heartbeat`. If those lines stop, no directory sync, signature update or billing check is running.
-- **Health check.** `/healthz` returns 503 when the web process cannot reach the database. It says nothing about the worker.
+- **Health checks.** `/healthz` returns 503 when the web process cannot reach the database; the host uses it. `/healthz/worker` returns 503 when the worker has not completed its five-minute heartbeat job for 12 minutes (it is down or stuck), when any job on any queue has been waiting to run for more than 15 minutes (it is not keeping up), or when a job has been running for more than 30 minutes (it hangs). Point an uptime monitor at `/healthz/worker`: a healthy web process says nothing about the worker. "ok" means the worker is alive and getting through its queue. It does not mean every job succeeded: failures are in the log, in Sentry and on the pages they belong to.
 
 ## Signing in during development
 
@@ -305,7 +366,8 @@ What the Blueprint sets up:
 - **The worker** gets its settings from the web service, so each value is entered once.
 - **The database** accepts connections only from the two services.
 - **Region** is `singapore` for all three; they must share a region to use the private network. Change it in `render.yaml` before the first deploy, because Render does not allow changing it later.
-- **Instance sizes** are not set in the file, so Render uses its smallest paid size. Workers and the pre-deploy command are not available on the free tier.
+- **Database connections.** Each web process can open two connections more than its ordinary pool (they are set aside for one short write during checkout). Count them when comparing with the database plan's connection limit.
+- **Instance sizes** are the smallest paid ones (`0.5c-512mb` for the two services, `0.1c-256mb` for the database). Do not use `free` for any of them: workers and the pre-deploy command are not available on it, and a free database is deleted after 30 days and has no backups.
 
 Check these on the first deploy, because they could not be tested from a development machine:
 
@@ -313,13 +375,20 @@ Check these on the first deploy, because they could not be tested from a develop
 |---|---|
 | Migrations ran with the right settings | The deploy log shows the Alembic lines and "job queue schema" |
 | The web service is healthy | `{APP_BASE_URL}/healthz` returns `{"status": "ok"}` |
-| The worker is running | Its log shows `worker heartbeat` every five minutes |
+| The worker is running | `{APP_BASE_URL}/healthz/worker` returns `{"status": "ok", ...}` within ten minutes of the deploy, and an uptime monitor is watching it |
+| Backups | A restore of the database from Render's point-in-time recovery has been tried once |
 | HTTPS headers | The response for `/` includes `Strict-Transport-Security` |
 | The app sees each visitor's own address | Open `/auth/google/login` more than 20 times in a minute from one device: that device gets "Too many requests" and another device does not. If everyone is limited together, the app is seeing the proxy's address and the forwarded-header setting in `app/cli.py` needs adjusting |
 | Images | Upload a logo: it loads from the R2 address in a received email |
 | The webhook | After a test payment, Razorpay's webhook page shows a 200 response |
 
 A deploy that changes the database starts the new worker while the migration may still be running. If the worker logs database errors right after such a deploy, restart it.
+
+### Upgrading a running instance
+
+Deploy when no run is in progress (the dashboard shows one). Runs keep a list of their mailboxes since 2026-11-27, and a mailbox job does nothing for a run that has no list. A job queued by an older version therefore runs without error and without writing; its run is closed as "stopped" after 30 minutes. For a run that was applying the signature, the hourly check then brings every mailbox up to date. A "Remove from everyone" that was under way is not carried on with: start it again from Settings.
+
+Revision `0013` (run lists) was changed once after it was first written. Revision `0014` brings a database that ran the first form to the same shape as any other, so `migrate` is all that is needed; this was checked on a copy built that way. The newest revision is `0015` (checkout attempts record whether Razorpay was asked, and outlive a deleted account); it was checked on a copy at `0014` that already held attempts.
 
 ### Going live with payments
 
@@ -346,11 +415,34 @@ Run this on the production deployment with the real test domain. The target is u
 | 13 | Settings: Remove the signature from everyone | The progress page finishes; a new email in Gmail has no signature; nothing puts it back after the next hourly sync |
 | 14 | Settings: Delete account | "Your account has been deleted"; signing in again starts from the wizard; the R2 folder is gone |
 
+Further checks on staging, from the launch-readiness review (`plan.md`, section 19). Use Razorpay test keys and a disposable Workspace:
+
+- [ ] Stop the worker half-way through "Apply to everyone", start it again: within the hour every mailbox has the signature, and the counts are right
+- [ ] Sign in with the owner's address under a recreated Google account: it lands in the wizard and owns nothing until it passes the check
+- [ ] Take over as a second super admin; the first owner is shut out
+- [ ] Rename a user and reassign an old address in Google Admin, then exclude and remove without syncing first: no unrelated mailbox is touched
+- [ ] Edit a signature in Gmail, then run "Remove from everyone": that mailbox is listed as left alone, and "Remove from this one as well" empties it and no other mailbox
+- [ ] Edit a signature in Gmail, then exclude that person: the row says "Left as it is", and "Remove anyway" empties it
+- [ ] Click Disconnect, then "Apply to me only" in a tab that was already open: nothing is written
+- [ ] Make one mailbox fail a removal (suspend the user in Google Admin mid-run, or revoke and restore delegation), then "Try again" on that run's page: only that mailbox is handled
+- [ ] With Razorpay test keys, create a subscription and look at it in Razorpay's dashboard: its notes carry `attempt`. This is what a lost answer is found by (`find_subscription` lists the subscriptions created around that time and reads their notes; the listing itself was checked read-only against Razorpay in test mode, but no subscription carrying `attempt` existed there yet to be found)
+- [ ] With Razorpay test keys, the recovery of a lost answer. Start a checkout and close the payment window. In the database, forget the answer: delete that subscription's row, and on its `checkout_attempts` row empty `resolved_at` and `razorpay_subscription_id`. Within ten minutes the subscription shows as cancelled in Razorpay's dashboard and has its row again, and the attempt is closed
+- [ ] Kill the worker during "Apply to everyone" and start it again: within ten minutes the run finishes, and its totals add up to the number of mailboxes
+- [ ] Razorpay: with a halted test subscription, buy the plan again: the halted one shows as cancelled in Razorpay before the payment window opens
+- [ ] Before setting `SEAT_CHANGES_ENABLED=true`: one change of seats with Razorpay test keys. At "Continue to payment" the old subscription shows as cancelled in Razorpay's dashboard before the payment window opens; after paying, only the new one is listed as live. Then one change that is started and not paid: the Billing page says the plan ends with the paid month, and buying again works
+- [ ] Razorpay: let a test subscription halt (failed payments), then use "Close it" on the Billing page; start a payment, close the window, then "Cancel this payment"
+- [ ] Click Disconnect during "Apply to everyone": the dashboard says everything has stopped, and no mailbox changes afterwards
+- [ ] Razorpay: a webhook is answered within a second; a first payment whose webhook is switched off is found by the daily check; a renewal that fails; cancelling; the return to free
+- [ ] Switch click counting off, then open a counted link from an email sent earlier: it opens and no click is recorded
+- [ ] Look at the web service's log: no query strings
+- [ ] Delete the test account: the R2 folder is gone, and Razorpay shows no live subscription
+
 Before inviting customers:
 
 - [ ] `/privacy` and `/terms` reviewed, the parts in [square brackets] filled in, and `draft=True` removed in `app/web/public.py`
 - [ ] `/security` read through once more against what is deployed (hosting provider, image storage)
-- [ ] `SUPPORT_EMAIL`, `PRICE_DISPLAY` and `FREE_PLAN_MAX_EMPLOYEES` set
+- [ ] Decide whether step 1 of the setup wizard ("cannot read, send or delete anyone's email") should use the security page's wording ("no access to messages")
+- [ ] `SUPPORT_EMAIL`, `PRICE_DISPLAY` and `FREE_PLAN_MAX_EMPLOYEES` set; `SEAT_CHANGES_ENABLED` left at `false` unless the check above was done (with it off, `SUPPORT_EMAIL` is where customers are sent to change seats)
 - [ ] Google OAuth consent screen published (not in Testing)
 - [ ] Razorpay in live mode, with the webhook registered
 - [ ] `SENTRY_DSN` set, and a test error seen in Sentry
@@ -363,14 +455,15 @@ app/
   main.py        app factory
   cli.py         web / worker / migrate / ping commands
   config.py      settings from environment variables
-  db.py          engine and session dependency
+  db.py          engine, session dependency, and a second connection for one short write
   models/        SQLAlchemy models
   observability.py  error reporting (Sentry), off unless SENTRY_DSN is set
-  web/           routers, access rules, CSRF, security headers, rate limits, error
-                 pages, template setup
+  web/           routers, access rules, CSRF, security headers, rate limits, request
+                 log, error pages, template setup
   services/      business logic (sign-in, connecting a domain, directory sync, images,
                  applying signatures, banners, click counting, analytics,
-                 plan rules, billing, disconnecting and deleting an account)
+                 plan rules, billing, removing the signature from everyone,
+                 disconnecting and deleting an account)
   google/        gateways to Google: interfaces, real and fake implementations
   billing/       gateway to the payment provider: interface, Razorpay and a fake
   storage/       public image storage: local disk or Cloudflare R2

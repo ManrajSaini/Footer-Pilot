@@ -39,6 +39,19 @@
   </p>
   {% endif %}
 
+  {% if unsettled %}
+  <div class="mt-6 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900" role="status">
+    <p class="font-semibold">An earlier subscription is still being cancelled.</p>
+    <p class="mt-1">
+      The payment provider could not be reached when your subscription changed, so
+      the previous one is not cancelled there yet. FooterPilot keeps trying. Your
+      plan here is correct. If you are charged for both, {% if support_email %}write to
+      <a href="mailto:{{ support_email }}" class="font-semibold underline">{{ support_email }}</a>{% else %}contact us{% endif %}
+      and the extra charge will be returned.
+    </p>
+  </div>
+  {% endif %}
+
   <section class="mt-6 rounded-xl border border-slate-200 bg-white p-6">
     <h2 class="text-sm font-medium text-slate-500">Your plan</h2>
 
@@ -100,7 +113,13 @@
 
     {% if view.cancelled_by_admin %}
     <p class="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
-      You cancelled the paid plan. It stays in place{% if ends %} until {{ ends }}{% endif %};
+      {% if open_subscription and open_subscription.starts_at %}
+      Your subscription was cancelled to make way for the change of seats you started,
+      and that change has not been paid for yet.
+      {% else %}
+      Your paid plan is cancelled.
+      {% endif %}
+      It stays in place{% if ends %} until {{ ends }}{% endif %};
       after that the free plan applies: the "Powered by FooterPilot" link returns and up
       to {{ free_limit }} employees are covered. To carry on instead, choose your seats below.
     </p>
@@ -113,12 +132,21 @@
     {% endif %}
 
     <h3 class="mt-6 text-sm font-semibold text-slate-900">Change the number of seats</h3>
+    {% if seat_changes_enabled or view.cancelled_by_admin %}
     <p class="mt-1 text-sm text-slate-600">
       One seat covers one employee. Extra seats are charged for a full month when you
       add them and are covered straight away; fewer seats apply from your next renewal.
       You have {{ coverage.included }} included {{ "employee" if coverage.included == 1 else "employees" }} now.
     </p>
     {{ seats_form("Seats", [suggested_seats, 1] | max, "Review change") }}
+    {% else %}
+    <p class="mt-1 text-sm text-slate-600">
+      One seat covers one employee. You have {{ coverage.included }} included
+      {{ "employee" if coverage.included == 1 else "employees" }} now. To add or remove seats,
+      {% if support_email %}write to <a href="mailto:{{ support_email }}" class="font-semibold text-brand-700 underline">{{ support_email }}</a>{% else %}contact us{% endif %}
+      and we will change it for you.
+    </p>
+    {% endif %}
 
     {% else %}
     <p class="mt-1 text-2xl font-semibold">Free</p>
@@ -158,6 +186,28 @@
         your directory who is not excluded.
       </p>
       {{ seats_form("Seats", suggested_seats, "See the price") }}
+    </div>
+    {% endif %}
+
+    {% if open_subscription %}
+    {# Gives no plan, but has not ended at the payment provider. #}
+    <div class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
+      <p>
+        {% if open_subscription.status == "created" %}
+        A payment was started and not finished. It can still be completed in the payment
+        window until it expires, within the hour.
+        {% elif open_subscription.status == "halted" %}
+        Your earlier subscription stopped after failed payments, but it is still open
+        at the payment provider and would start again if a payment went through.
+        {% else %}
+        An earlier subscription is still open at the payment provider.
+        {% endif %}
+      </p>
+      <button type="button" hx-post="/app/billing/cancel" hx-target="#billing-action" hx-swap="innerHTML"
+              hx-sync="this:drop" hx-disabled-elt="this"
+              class="mt-2 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm font-semibold text-amber-900 hover:bg-amber-100">
+        {{ "Cancel this payment" if open_subscription.status == "created" else "Close it" }}
+      </button>
     </div>
     {% endif %}
 
