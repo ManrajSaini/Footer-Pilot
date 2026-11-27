@@ -1,6 +1,6 @@
-# Runs on every push to main and on pull requests: lint, formatting, and the whole test
-# suite against a real Postgres 17, including one job through the real job queue
-# (tests/test_queue_real.py). Not run yet at the time of writing: check the first run.
+# Runs on every push to main and on pull requests: lint, formatting, the CSS build, and
+# the whole test suite against a real Postgres 17, including one job through the real
+# job queue (tests/test_queue_real.py).
 name: CI
 
 on:
@@ -36,5 +36,9 @@ jobs:
         run: uv run ruff check .
       - name: Formatting
         run: uv run ruff format --check .
+      # The stylesheet is a build output and is not committed. The Docker image builds
+      # it the same way; pages link to it by its content hash, which the tests check.
+      - name: Build CSS
+        run: uv run python scripts/tailwind.py build
       - name: Tests
         run: uv run pytest -q
