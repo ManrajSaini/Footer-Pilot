@@ -128,7 +128,6 @@ async def billing_page(
         "seat_price": money(price.amount, price.currency) if price else None,
         "price_display": settings.price_display,
         "fake_billing": settings.billing_mode == "fake",
-        "seat_changes_enabled": settings.seat_changes_enabled,
         # Not giving a plan, but not ended at Razorpay: offered for closing.
         "open_subscription": await billing_service.open_but_not_live(session, organization.id),
         # Razorpay may still hold an earlier subscription we could not cancel yet.

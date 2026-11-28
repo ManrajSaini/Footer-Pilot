@@ -4,7 +4,7 @@ Not part of V1. Do not build any of this until `plan.md` is complete and V1 has 
 
 ## From idea.md (V2)
 
-- **Microsoft 365 / Outlook support**: same product for Outlook on desktop, web and mobile.
+- **Microsoft 365 / Outlook support**: same product for Outlook on desktop, web and mobile. Looked up on 2026-11-27: Microsoft Graph has no way to set Outlook's signatures centrally, so this means an Outlook add-in or passing outgoing mail through our servers, a much larger build than the Gmail one. The permission side is lighter than Google's (admin consent; no paid assessment that we know of, not checked in detail).
 - **Marketplace install**: Google Workspace Marketplace and Microsoft marketplace listings, including the required OAuth verification and security assessment.
 - **Department and role-based signatures**: multiple signatures per organisation, assigned by department, office, country, Google group or org unit.
 - **Scheduled and targeted campaigns**: banners with start and end dates, different banners per department or region.
@@ -52,8 +52,9 @@ shows employees how. Two ways other products remove the per-person step:
 - **Signatures over the limit after a downgrade or a reduction in seats**: today they stay as
   they were and stop being updated. Decide whether to remove them, or to add the Powered-by
   link once.
-- **Refund or credit when seats are added late in a cycle**: extra seats cost a full month
-  whatever day it is (the owner's decision). Proration is the alternative.
+- **Credit for seats given up before the renewal.** Added seats are charged by the day
+  (since 2026-11-28). Choosing fewer seats gives nothing back for the days left: the
+  seats paid for stay until the renewal.
 - **Undo a scheduled change of seats or a cancellation without paying again.** Today a
   cancellation is undone by subscribing again, which needs a new approval in the payment
   window; a scheduled change of seats can only be replaced by another change.
@@ -132,6 +133,29 @@ V1; each is a known limit or a decision that could be revisited.
   replacing the key.
 - **Ownership by more than one person.** Today another super admin can take over, and the
   earlier owner loses access. Several admins at once is the V2 item above.
+
+## Decided or found on 2026-11-28 (checks with real accounts)
+
+`plan.md`, section 20, has the background.
+
+- **Google's verification and security assessment (CASA)** for the restricted Gmail
+  settings scope. Deferred by the owner: V1 launches on domain-wide delegation alone.
+  Do both when the first of these happens: a customer asks, Google writes to us, or
+  about ten paying customers. Reported cost about $540 to $720 a year (to be confirmed
+  with the assessor) and a few weeks. Until then nothing may say "verified by Google".
+- **Recognising Razorpay's rate limit by its status code.** Today it is recognised by
+  the words "Too many requests", because Razorpay's library passes on only the text.
+  If the wording changes, it is shown as a refusal again (harmless, less friendly).
+- **Fewer calls to Razorpay.** The worker's ten-minute round and the daily check ask
+  about each open attempt and subscription one by one. Test mode answered one round
+  with its rate limit; the round simply tried again. With many customers, spread the
+  calls out or back off after a limit.
+- **Signatures written before the read-back record existed** have none, so removal
+  leaves them alone until they are applied again. Only the test domain had such
+  mailboxes; no customer can.
+- **One dialog for every confirmation.** The four short confirmations use the app's
+  dialog (`confirm.js`); the longer ones (apply to everyone, remove, disconnect,
+  delete) are still separate Alpine dialogs. They look the same; the code is double.
 
 ## Growth work (non-code or mostly content)
 

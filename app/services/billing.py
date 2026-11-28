@@ -56,6 +56,7 @@ Nothing is forgotten
 import hashlib
 import json
 import logging
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -74,7 +75,6 @@ from app.billing.base import (
     RemoteSubscription,
     parse_subscription,
 )
-from app.config import get_settings
 from app.db import side_session
 from app.models import (
     BillingEvent,
@@ -123,10 +123,17 @@ ATTEMPT_IN_DOUBT = (
 )
 CHECKOUT_STOPPED = "This payment was cancelled before it started. Nothing was created."
 
-SEAT_CHANGES_OFF = (
-    "Changing the number of seats is done with our help for now. Write to us and we "
-    "will change it for you."
-)
+# Seats added part-way through what is paid for are charged by the day.
+DAY = timedelta(days=1)
+# The length of a cycle when Razorpay has not said when it began (the plan is monthly).
+DEFAULT_CYCLE_DAYS = 30
+# Razorpay takes no charge below one rupee (in the currency's smallest unit).
+MIN_UPFRONT = 100
+
+
+def _now() -> datetime:
+    """The present moment. A function of its own so that tests of prices can set the day."""
+    return datetime.now(UTC)
 
 
 class NoSubscription(Exception):
@@ -463,12 +470,16 @@ class Quote:
 
     seats: int
     covered_now: int | None  # seats the paid plan covers today; None on the free plan
-    extra: int  # seats added for the cycle in progress, charged in full at approval
+    extra: int  # seats added to what is paid for now, charged at approval by the day
     price: PlanPrice
     starts_at: datetime | None  # when the new number is billed from; None means now
     # Continuing cancels a subscription that is running now (or one already approved
     # for the next cycle). The page says so before the admin continues.
     replaces_running: bool = False
+    # For a change: the days left of what is paid for (today counts as a whole day),
+    # and the length of a billing cycle in days.
+    days_left: int = 0
+    cycle_days: int = 0
 
     @property
     def is_change(self) -> bool:
@@ -476,7 +487,15 @@ class Quote:
 
     @property
     def due_today(self) -> int:
-        return (self.extra if self.is_change else self.seats) * self.price.amount
+        """A first purchase: the first cycle. A change: the extra seats for the days
+        left, at a cycle's price divided by its days, to the nearest unit. More days
+        than a cycle can be left (the next cycle is paid for already), and are charged."""
+        if not self.is_change:
+            return self.seats * self.price.amount
+        if not self.extra:
+            return 0
+        whole = self.extra * self.price.amount * self.days_left
+        return max((2 * whole + self.cycle_days) // (2 * self.cycle_days), MIN_UPFRONT)
 
     @property
     def per_cycle(self) -> int:
@@ -494,15 +513,12 @@ async def quote(
     if not 1 <= seats <= plans.MAX_SEATS:
         raise SeatsRefused(f"Choose a number between 1 and {plans.MAX_SEATS:,}.")
     price = await gateway.plan_price()
-    now = now or datetime.now(UTC)
+    now = now or _now()
     view = await overview(session, organization.id, now)
     current = view.current
     if current is None:
         return Quote(seats, None, 0, price, None)
 
-    if _is_live(current) and not get_settings().seat_changes_enabled:
-        # The operator's switch. Buying again after cancelling is not a change.
-        raise SeatsRefused(SEAT_CHANGES_OFF)
     if _is_live(current) and current.status != SubscriptionStatus.ACTIVE:
         if current.status == SubscriptionStatus.PENDING:
             raise SeatsRefused(
@@ -517,13 +533,20 @@ async def quote(
         raise SeatsRefused("Your plan is about to renew. Change the seats after that.")
 
     covered = organization.paid_seats or current.quantity
+    began, ends = current.current_start, current.current_end
     return Quote(
         seats,
         covered,
         max(0, seats - covered),
         price,
-        current.current_end,
+        ends,
         replaces_running=_is_live(current) or view.upcoming is not None,
+        days_left=max(1, math.ceil((ends - now) / DAY)),
+        cycle_days=(
+            max(1, round((ends - began) / DAY))
+            if began is not None and began < ends
+            else DEFAULT_CYCLE_DAYS
+        ),
     )
 
 
@@ -1022,7 +1045,10 @@ async def start_checkout(
         raise
 
     upfront = priced.due_today if priced.is_change else 0
-    label = f"{priced.extra} extra {'seat' if priced.extra == 1 else 'seats'} until renewal"
+    label = (
+        f"{priced.extra} extra {'seat' if priced.extra == 1 else 'seats'}, "
+        f"{priced.days_left} {'day' if priced.days_left == 1 else 'days'} until renewal"
+    )
     expire_by = datetime.now(UTC) + PAYMENT_WINDOW
     if priced.starts_at is not None:
         expire_by = min(expire_by, priced.starts_at - EXPIRY_MARGIN)

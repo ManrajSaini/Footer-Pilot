@@ -13,8 +13,9 @@
 <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700">
   <li>
     <strong class="text-slate-900">Today: {{ due_today }}</strong> for the {{ quote.extra }} extra
-    {{ "seat" if quote.extra == 1 else "seats" }}, at {{ seat_price }} each. This is a full month's
-    price however many days are left before your renewal.
+    {{ "seat" if quote.extra == 1 else "seats" }}, for the {{ quote.days_left }}
+    {{ "day" if quote.days_left == 1 else "days" }} left until your renewal. A seat costs
+    {{ seat_price }} for a full month; you pay only for the days you get.
   </li>
   <li>
     <strong class="text-slate-900">From {{ quote.starts_at | local_date }}: {{ per_cycle }} per month</strong>

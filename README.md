@@ -140,12 +140,12 @@ Razorpay does not let the amount of a running subscription be changed for most p
 1. The admin enters the new number and sees the price, and a notice of what continuing does, before anything is created or cancelled.
 2. When they continue, FooterPilot cancels the running subscription at Razorpay (and one already approved for the next cycle, if there is one). If Razorpay does not confirm it, nothing else happens and the admin is asked to try again. The month already paid for is kept on FooterPilot's side (`subscriptions.paid_through`), so the plan and its seats stay as they are.
 3. Then the new subscription is created and the payment window opens. Its billing starts when the month already paid for ends.
-4. **More seats:** the extra seats are charged at approval for a full month each, whatever day of the cycle it is, and are covered as soon as that payment goes through. Adding 100 seats on the 2nd costs 100 seats today; they are never free.
+4. **More seats:** the extra seats are charged at approval by the day: a seat's monthly price, divided by the days in the cycle, times the days left until the renewal (today counts as a whole day; the result is rounded to the nearest paisa and is never below ₹1). With 10 of 30 days left, a ₹99 seat costs ₹33. They are covered as soon as that payment goes through, and are never free. If more than one cycle is already paid for, every day left is charged.
 5. **Fewer seats:** nothing extra is charged. The seats already paid for stay until the renewal, then the lower number applies.
 
 **If the payment is not completed**, the plan is left cancelled: it runs until the month paid for ends and then returns to free, unless the admin buys again before that. The notice in step 1 says so, the Billing page shows it afterwards ("cancelled to make way for the change of seats you started"), and the unpaid attempt can be paid for an hour or cancelled from that page. This is the price of never having two subscriptions. The same happens if Razorpay fails between steps 2 and 3: the cancellation is already on record, with the paid month kept, and buying again carries on.
 
-**The switch.** `SEAT_CHANGES_ENABLED` is `false` by default: the Billing page then tells paying customers to write to you, and the server refuses a change. Buying the plan, cancelling it and buying again after a cancellation always work. A change makes the same two calls to Razorpay as cancelling and buying again, each of which has been checked in test mode on its own; the two in a row have only run against the fake gateway. Set it to `true` once you have watched one change go through with Razorpay test keys (launch checklist).
+**No switch.** Every paying customer can change seats on the Billing page (the owner's decision, 2026-11-28; until then it was behind `SEAT_CHANGES_ENABLED`, off by default). A change makes the same two calls to Razorpay as cancelling and buying again. A paid change was watched in Razorpay test mode on 2026-11-28; a change that is started and not paid for is still to be watched there (launch checklist).
 
 If Razorpay should ever hold two live subscriptions all the same (the app no longer creates that state, but an event from Razorpay could describe it), the Billing page says that an earlier subscription is still being cancelled, the worker keeps trying to cancel the older one (every ten minutes for six hours, then daily), and within 48 hours of a charge it logs an error ("two subscriptions are about to be charged"), which reaches Sentry.
 
@@ -194,6 +194,7 @@ FooterPilot never uses Razorpay's "cancel at the end of the cycle". Razorpay acc
 
 What Razorpay's documentation says, and what its test mode did (2026-11-21 and 2026-11-25):
 
+- **Rate limit.** Razorpay answers "Too many requests" when it is asked too often (seen in test mode on 2026-11-28). FooterPilot treats that as "try again later": a customer is told to try again in a minute, and the worker asks again on its next round.
 - **A running subscription's quantity cannot be changed** for UPI, e-mandate or, as test mode showed, a domestic (Indian) card: "Only offers can be updated for subscriptions when payment mode is domestic card". This is why seats are changed with a following subscription.
 - **Future start and upfront amount.** A subscription can be created with a `start_at` in the future and an upfront amount (`addons`). The documentation says the upfront amount is then what is charged at approval, and that with no upfront amount a small authorisation amount is charged and refunded. Test mode accepted such a subscription, and in a real test-mode payment window the upfront amount was what was charged. Razorpay's FAQ calls the separate "Add-ons" feature deprecated, so if upfront amounts stop working, this is the place to look.
 - **Length.** A subscription needs a number of billing cycles. The API reference allows up to 100 years and the integration guide says 10; FooterPilot asks for 120 monthly cycles (10 years), which is inside both.
@@ -216,8 +217,8 @@ Checks in Razorpay test mode:
 | The payment window lets the admin enter another email and a phone number | Yes (2026-11-26) |
 | A subscription created with an expiry (`expire_by`), with and without a future start | Accepted and stored as sent; an unpaid one can be cancelled (2026-11-27) |
 | Listing subscriptions with the query that looks for a lost one (`from`, `to`, `count`, `skip`) | Accepted, and each listed subscription carries its notes (2026-11-27, read-only) |
-| A change of seats with the running subscription cancelled first, paid and abandoned | not yet run (fake gateway and automated tests only) |
-| A subscription whose answer was lost is found by its attempt id and cancelled | not yet run (fake gateway and automated tests only) |
+| A change of seats with the running subscription cancelled first, paid and abandoned | Paid: yes (2026-11-28, on a developer machine, so without the webhook): the approved subscription was cancelled at Razorpay two seconds before the new one was created, and a purchase the same day first cancelled two subscriptions left open by earlier code. Abandoned: yes (2026-11-28, same machine): the running one was cancelled a second before the unpaid one was created, and the Billing page said the plan ends with the paid time unless seats are chosen again |
+| A subscription whose answer was lost is found by its attempt id and cancelled | Yes (2026-11-28, on a developer machine): with the subscription's row deleted and its attempt reopened, the worker found it at Razorpay, wrote the row again, cancelled it there and closed the attempt. That was its second ten-minute round after the change: on the first, Razorpay answered "Too many requests" (its rate limit), which the worker logged and tried again after |
 | The webhook reaches the app | not yet run (needs a public address) |
 | A renewal on its real date, successful and failed | not yet run |
 | The return to free when a cancelled plan's paid month runs out | not yet run (automated tests only) |
@@ -275,7 +276,7 @@ Every response carries these headers (`app/web/security.py`):
 
 Two things to know before changing a template:
 
-- **No inline scripts.** The policy blocks `<script>` blocks without `src` and `onclick`-style attributes. Put JavaScript in a file under `app/static/js/`. A test fails if a template breaks this rule.
+- **No inline scripts.** The policy blocks `<script>` blocks without `src` and `onclick`-style attributes. Put JavaScript in a file under `app/static/js/`. A test fails if a template breaks this rule. For the same reason a confirmation is never the browser's own box: put `hx-confirm` on the button (with `data-confirm-title`, `data-confirm-action` and, for something destructive, `data-confirm-danger`), and `js/confirm.js` shows it in the app's dialog.
 - **Why `'unsafe-eval'` and inline styles are allowed.** Alpine.js and HTMX turn the expressions in the templates' own attributes into functions, which needs `'unsafe-eval'`. Signatures are laid out with inline styles, and their preview frames inherit the page's policy.
 
 Other measures:
@@ -430,7 +431,7 @@ Further checks on staging, from the launch-readiness review (`plan.md`, section 
 - [ ] With Razorpay test keys, the recovery of a lost answer. Start a checkout and close the payment window. In the database, forget the answer: delete that subscription's row, and on its `checkout_attempts` row empty `resolved_at` and `razorpay_subscription_id`. Within ten minutes the subscription shows as cancelled in Razorpay's dashboard and has its row again, and the attempt is closed
 - [ ] Kill the worker during "Apply to everyone" and start it again: within ten minutes the run finishes, and its totals add up to the number of mailboxes
 - [ ] Razorpay: with a halted test subscription, buy the plan again: the halted one shows as cancelled in Razorpay before the payment window opens
-- [ ] Before setting `SEAT_CHANGES_ENABLED=true`: one change of seats with Razorpay test keys. At "Continue to payment" the old subscription shows as cancelled in Razorpay's dashboard before the payment window opens; after paying, only the new one is listed as live. Then one change that is started and not paid: the Billing page says the plan ends with the paid month, and buying again works
+- [ ] Before the first paying customer: one change of seats with Razorpay test keys. At "Continue to payment" the old subscription shows as cancelled in Razorpay's dashboard before the payment window opens; after paying, only the new one is listed as live. Then one change that is started and not paid: the Billing page says the plan ends with the paid month, and buying again works
 - [ ] Razorpay: let a test subscription halt (failed payments), then use "Close it" on the Billing page; start a payment, close the window, then "Cancel this payment"
 - [ ] Click Disconnect during "Apply to everyone": the dashboard says everything has stopped, and no mailbox changes afterwards
 - [ ] Razorpay: a webhook is answered within a second; a first payment whose webhook is switched off is found by the daily check; a renewal that fails; cancelling; the return to free
@@ -443,7 +444,7 @@ Before inviting customers:
 - [ ] `/privacy` and `/terms` reviewed, the parts in [square brackets] filled in, and `draft=True` removed in `app/web/public.py`
 - [ ] `/security` read through once more against what is deployed (hosting provider, image storage)
 - [ ] Decide whether step 1 of the setup wizard ("cannot read, send or delete anyone's email") should use the security page's wording ("no access to messages")
-- [ ] `SUPPORT_EMAIL`, `PRICE_DISPLAY` and `FREE_PLAN_MAX_EMPLOYEES` set; `SEAT_CHANGES_ENABLED` left at `false` unless the check above was done (with it off, `SUPPORT_EMAIL` is where customers are sent to change seats)
+- [ ] `SUPPORT_EMAIL`, `PRICE_DISPLAY` and `FREE_PLAN_MAX_EMPLOYEES` set
 - [ ] Google OAuth consent screen published (not in Testing)
 - [ ] Razorpay in live mode, with the webhook registered
 - [ ] `SENTRY_DSN` set, and a test error seen in Sentry

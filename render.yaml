@@ -74,11 +74,6 @@ services:
         sync: false
       - key: FREE_PLAN_MAX_EMPLOYEES
         value: "5"
-      # Customers changing their own number of seats (the running subscription is
-      # cancelled first, so there are never two). Off until one change has been seen
-      # through on staging (README, "Changing the number of seats").
-      - key: SEAT_CHANGES_ENABLED
-        value: "false"
       - key: PRICE_DISPLAY
         sync: false
       - key: SETUP_CALL_URL
@@ -188,11 +183,6 @@ services:
           envVarKey: RAZORPAY_PLAN_ID
       - key: FREE_PLAN_MAX_EMPLOYEES
         value: "5"
-      # Customers changing their own number of seats (the running subscription is
-      # cancelled first, so there are never two). Off until one change has been seen
-      # through on staging (README, "Changing the number of seats").
-      - key: SEAT_CHANGES_ENABLED
-        value: "false"
       # Entered here as well (it may be left empty), so job failures are reported too.
       - key: SENTRY_DSN
         sync: false

@@ -82,6 +82,11 @@
         <dt class="text-slate-500">Billed each month</dt>
         <dd class="text-right font-medium text-slate-900">
           {{ current.quantity }} {{ "seat" if current.quantity == 1 else "seats" }}{% if seat_price %} at {{ seat_price }} each{% endif %}
+          {# Seats added part-way through the month: paid for once, not on this month's bill. #}
+          {% set added = coverage.limit - current.quantity %}
+          {% if added > 0 %}
+          <span class="block font-normal text-slate-600">{{ added }} more added since, paid for until the renewal</span>
+          {% endif %}
           {% if upcoming and ends %}
           <span class="block font-normal text-slate-600">{{ upcoming.quantity }} {{ "seat" if upcoming.quantity == 1 else "seats" }} from {{ ends }}</span>
           {% endif %}
@@ -132,21 +137,13 @@
     {% endif %}
 
     <h3 class="mt-6 text-sm font-semibold text-slate-900">Change the number of seats</h3>
-    {% if seat_changes_enabled or view.cancelled_by_admin %}
     <p class="mt-1 text-sm text-slate-600">
-      One seat covers one employee. Extra seats are charged for a full month when you
-      add them and are covered straight away; fewer seats apply from your next renewal.
+      One seat covers one employee. Extra seats are covered straight away, and you
+      pay for them only for the days left until your renewal; fewer seats apply from
+      your next renewal.
       You have {{ coverage.included }} included {{ "employee" if coverage.included == 1 else "employees" }} now.
     </p>
     {{ seats_form("Seats", [suggested_seats, 1] | max, "Review change") }}
-    {% else %}
-    <p class="mt-1 text-sm text-slate-600">
-      One seat covers one employee. You have {{ coverage.included }} included
-      {{ "employee" if coverage.included == 1 else "employees" }} now. To add or remove seats,
-      {% if support_email %}write to <a href="mailto:{{ support_email }}" class="font-semibold text-brand-700 underline">{{ support_email }}</a>{% else %}contact us{% endif %}
-      and we will change it for you.
-    </p>
-    {% endif %}
 
     {% else %}
     <p class="mt-1 text-2xl font-semibold">Free</p>

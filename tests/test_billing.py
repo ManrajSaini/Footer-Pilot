@@ -72,6 +72,20 @@ def limit(monkeypatch) -> int:
 
 
 @pytest.fixture
+def on_day(monkeypatch):
+    """Sets the day prices are worked out on, counted from the start of the first
+    paid cycle (thirty days long): `on_day(20)` leaves ten days until the renewal.
+    Without a call it is day 0, when a whole cycle is left."""
+
+    def _set(day: float = 0) -> None:
+        moment = datetime.fromtimestamp(T0 + day * 86400, tz=UTC)
+        monkeypatch.setattr(billing_service, "_now", lambda: moment)
+
+    _set()
+    return _set
+
+
+@pytest.fixture
 def directory() -> ScriptedDirectory:
     return ScriptedDirectory([person(name, job_title="Engineer") for name in PEOPLE])
 
@@ -760,18 +774,19 @@ async def test_downgrade_restores_the_link_and_the_free_limit(
 # --- Changing the number of seats -----------------------------------------------------
 
 
-async def test_adding_seats_charges_a_full_month_for_them_and_covers_them_at_once(
-    client, db, owner, mail, billing, live, run_jobs
+async def test_adding_seats_charges_them_by_the_day_and_covers_them_at_once(
+    client, db, owner, mail, billing, live, run_jobs, on_day
 ):
     old = await go_paid(client, db, live, run_jobs, seats=5)
     mail.writes.clear()
+    on_day(20)
 
     response = await client.post("/app/billing/quote", data={"seats": "7"}, headers=live)
     text = squash(response.text)
     assert "From 5 to 7 seats." in text
-    # Two extra seats, a full month each, whatever day of the cycle it is.
-    assert "Today: ₹198" in text and "for the 2 extra seats, at ₹99 each" in text
-    assert "full month's price however many days are left" in text
+    # Two extra seats for the ten days left of thirty: a third of a month's price.
+    assert "Today: ₹66" in text and "for the 2 extra seats, for the 10 days left" in text
+    assert "A seat costs ₹99 for a full month; you pay only for the days you get" in text
     assert f"From {RENEWAL_TEXT}: ₹693 per month" in text
     # Said before anything happens: continuing cancels the running subscription.
     assert "your current subscription is cancelled at the payment provider" in text
@@ -779,15 +794,17 @@ async def test_adding_seats_charges_a_full_month_for_them_and_covers_them_at_onc
     assert billing.cancellations == []
 
     response = await client.post("/app/billing/subscribe", data={"seats": "7"}, headers=live)
-    assert "Simulated checkout" in response.text and "₹198" in response.text
+    assert "Simulated checkout" in response.text and "₹66" in response.text
     _, new_row = await subscriptions(db)
     new = new_row.razorpay_subscription_id
     # The new subscription starts billing exactly when the running one's cycle ends.
-    assert billing.created[-1] == Created(new, 7, RENEWAL, 19800, "2 extra seats until renewal")
+    assert billing.created[-1] == Created(
+        new, 7, RENEWAL, 6600, "2 extra seats, 10 days until renewal"
+    )
     assert (new_row.status, new_row.starts_at, new_row.upfront_amount) == (
         "created",
         RENEWAL,
-        19800,
+        6600,
     )
     # The running subscription was cancelled at Razorpay before the new one was
     # created, so the two never exist side by side. The month already paid for is
@@ -823,6 +840,7 @@ async def test_adding_seats_charges_a_full_month_for_them_and_covers_them_at_onc
     page = await read(client, "/app/billing")
     assert "Your change is in place" in page and f"7 seats from {RENEWAL_TEXT}" in page
     assert "5 seats at ₹99 each" in page  # still the amount billed this month
+    assert "2 more added since, paid for until the renewal" in page
     assert "Your paid plan is cancelled" not in page
 
     # The renewal: one subscription, seven seats, one charge a month from here on.
@@ -835,7 +853,9 @@ async def test_adding_seats_charges_a_full_month_for_them_and_covers_them_at_onc
     assert "7 seats at ₹99 each" in page and "Your change is in place" not in page
 
 
-async def test_a_hundred_extra_seats_are_never_free(client, db, owner, billing, live, run_jobs):
+async def test_a_hundred_extra_seats_are_never_free(
+    client, db, owner, billing, live, run_jobs, on_day
+):
     await go_paid(client, db, live, run_jobs, seats=7)
     response = await client.post("/app/billing/quote", data={"seats": "107"}, headers=live)
     text = squash(response.text)
@@ -846,6 +866,62 @@ async def test_a_hundred_extra_seats_are_never_free(client, db, owner, billing, 
     assert billing.created[-1].upfront_amount == 100 * 9900
     # Not paid: the hundred are not covered.
     assert (await organisation(db, owner.org_id)).paid_seats == 7
+
+
+@pytest.mark.parametrize(
+    ("day", "extra", "days_left", "amount"),
+    [
+        (0, 2, 30, 19800),  # a whole cycle is left: the full price
+        (20, 2, 10, 6600),  # ten days of thirty
+        (20.5, 1, 10, 3300),  # part of a day counts as a whole day
+        (29.5, 1, 1, 330),  # the last day
+        # The cycle paid for has not begun yet (the one before it is still running):
+        # every day until it ends is charged, which is more than one cycle's price.
+        (-15, 1, 45, 14850),
+    ],
+)
+async def test_extra_seats_cost_a_cycles_price_by_the_day(
+    client, db, owner, billing, live, run_jobs, day, extra, days_left, amount
+):
+    await go_paid(client, db, live, run_jobs, seats=5)
+    now = datetime.fromtimestamp(T0 + day * 86400, tz=UTC)
+    async with db.session() as session:
+        organization = await session.get(Organization, owner.org_id)
+        priced = await billing_service.quote(session, billing, organization, 5 + extra, now)
+    assert (priced.extra, priced.days_left, priced.cycle_days) == (extra, days_left, 30)
+    assert priced.due_today == amount
+    assert priced.per_cycle == (5 + extra) * 9900  # the monthly bill is not touched by it
+
+
+def test_the_amount_for_extra_seats_is_rounded_and_has_a_minimum():
+    def due(extra: int, days_left: int, cycle_days: int, seat: int = 9900) -> int:
+        return billing_service.Quote(
+            10,
+            5,
+            extra,
+            PlanPrice(seat, "INR"),
+            RENEWAL,
+            days_left=days_left,
+            cycle_days=cycle_days,
+        ).due_today
+
+    assert due(1, 7, 31) == 2235  # 2,235.48
+    assert due(1, 17, 31) == 5429  # 5,429.03
+    assert due(3, 1, 31) == 958  # 958.06
+    assert due(1, 1, 8) == 1238  # 1,237.5: a half goes up
+    assert due(1, 1, 365, seat=20000) == 100  # 54.79: the least Razorpay will charge
+    assert due(0, 10, 30) == 0  # fewer seats: nothing today
+
+
+async def test_every_paying_customer_can_change_seats(client, db, owner, live, run_jobs):
+    """There is no switch: the form is on the Billing page of every paid plan."""
+    from app.config import Settings
+
+    await go_paid(client, db, live, run_jobs, seats=5)
+    page = await read(client, "/app/billing")
+    assert "Review change" in page and "we will change it for you" not in page
+    assert "only for the days left until your renewal" in squash(page)
+    assert "seat_changes_enabled" not in Settings.model_fields
 
 
 async def test_fewer_seats_apply_from_the_next_renewal(
@@ -871,7 +947,9 @@ async def test_fewer_seats_apply_from_the_next_renewal(
     assert await over_limit(db) == ["fay", "gus"]
 
 
-async def test_a_second_change_replaces_the_first(client, db, owner, billing, live, run_jobs):
+async def test_a_second_change_replaces_the_first(
+    client, db, owner, billing, live, run_jobs, on_day
+):
     old = await go_paid(client, db, live, run_jobs, seats=5)
     first = await change_seats(client, db, live, run_jobs, 7)
 
@@ -1223,10 +1301,10 @@ async def test_buying_again_after_a_halt_stops_the_old_subscription(
 
 @pytest.mark.parametrize("state", ["halted", "paused"])
 async def test_no_fresh_purchase_while_an_older_subscription_cannot_be_closed(
-    client, db, owner, billing, live, run_jobs, seat_changes_off, state
+    client, db, owner, billing, live, run_jobs, state
 ):
-    """Also with seat changes switched off: this is a first purchase as far as the
-    plan goes, but Razorpay still holds a subscription it could start again."""
+    """This is a first purchase as far as the plan goes, but Razorpay still holds a
+    subscription it could start again."""
     old = await go_paid(client, db, live, run_jobs)
     await deliver(client, event_body(f"subscription.{state}", old, state, at=T0 + 50))
     assert (await organisation(db, owner.org_id)).plan == Plan.FREE
@@ -1691,6 +1769,8 @@ async def test_razorpay_cancel_and_fetch_calls(razorpay_gateway):
     ("raised", "expected"),
     [
         (razorpay.errors.BadRequestError("no billing cycle is going on"), BillingRefused),
+        # The rate limit arrives as a bad request: it is "later", not "no".
+        (razorpay.errors.BadRequestError("Too many requests"), BillingUnavailable),
         (razorpay.errors.ServerError("oops"), BillingUnavailable),
         (razorpay.errors.GatewayError("bank down"), BillingUnavailable),
         (requests.ConnectionError("no route"), BillingUnavailable),
@@ -2253,47 +2333,6 @@ async def test_closing_an_open_subscription_reports_a_provider_failure(
     billing.fail_with = None
     assert (await row_for(db, sub_id)).status == "halted"
     assert "Close it" in await read(client, "/app/billing")  # still offered
-
-
-# --- Self-serve seat changes can be switched off --------------------------------------------
-
-
-@pytest.fixture
-def seat_changes_off(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "seat_changes_enabled", False)
-
-
-async def test_with_seat_changes_off_buying_and_cancelling_still_work(
-    client, db, owner, billing, live, run_jobs, seat_changes_off
-):
-    sub_id = await go_paid(client, db, live, run_jobs, seats=5)
-    assert (await organisation(db, owner.org_id)).paid_seats == 5
-
-    page = await read(client, "/app/billing")
-    # No form for changing seats: the customer is told whom to ask.
-    assert "Review change" not in page and "we will change it for you" in page
-
-    # And the server refuses it however the request is made.
-    quote = await client.post("/app/billing/quote", data={"seats": 7}, headers=live)
-    assert "done with our help" in quote.text
-    subscribe = await client.post("/app/billing/subscribe", data={"seats": 7}, headers=live)
-    assert "done with our help" in subscribe.text
-    assert [row.razorpay_subscription_id for row in await subscriptions(db)] == [sub_id]
-    assert billing.cancellations == []
-
-    # Cancelling is unaffected, and so is buying again afterwards: by then the old
-    # subscription has ended at Razorpay, so there are never two.
-    await client.post("/app/billing/cancel", headers=live)
-    assert (await row_for(db, sub_id)).status == "cancelled"
-    assert "Review change" in await read(client, "/app/billing")
-    again = await client.post("/app/billing/quote", data={"seats": 6}, headers=live)
-    assert "Continue to payment" in again.text
-
-
-async def test_seat_changes_are_off_unless_switched_on():
-    from app.config import Settings
-
-    assert Settings.model_fields["seat_changes_enabled"].default is False
 
 
 # --- Two subscriptions close to a charge are reported loudly --------------------------------

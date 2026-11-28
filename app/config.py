@@ -52,13 +52,6 @@ class Settings(BaseSettings):
     razorpay_webhook_secret: SecretStr = SecretStr("")
     razorpay_plan_id: str = ""
     free_plan_max_employees: int = 5
-    # Whether a customer on the paid plan can change the number of seats by
-    # themselves. A change cancels the running subscription at Razorpay first and
-    # then creates the new one, so there are never two that could be charged.
-    # It is the same pair of calls as cancelling and buying again, which is always
-    # allowed. Off until one change has been watched on staging with Razorpay test
-    # keys; off, the Billing page sends customers to the owner instead.
-    seat_changes_enabled: bool = False
     price_display: str = ""
 
     setup_call_url: str = ""

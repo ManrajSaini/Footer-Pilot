@@ -26,6 +26,7 @@ from app.billing.base import (
 # they are used up the subscription "completes" and the organisation returns to free.
 TOTAL_MONTHLY_CYCLES = 120
 REQUEST_TIMEOUT = 20  # seconds
+RATE_LIMITED = "too many requests"  # Razorpay's words when it limits requests (HTTP 429)
 # Looking for a subscription by its attempt: how far before the attempt's own time
 # the search starts (our clock and Razorpay's may differ), and how many are read.
 FIND_MARGIN = timedelta(minutes=10)
@@ -51,6 +52,11 @@ class RazorpayGateway:
         try:
             return await asyncio.to_thread(function, *args, timeout=REQUEST_TIMEOUT)
         except BadRequestError as error:
+            # Razorpay reports its rate limit as a bad request as well, and the SDK
+            # passes on only the text. That is "try again later", not an answer to
+            # what was asked (seen in test mode, 2026-11-28).
+            if RATE_LIMITED in str(error).lower():
+                raise BillingUnavailable("Razorpay is limiting requests just now") from error
             raise BillingRefused(str(error)) from error
         except (razorpay.errors.GatewayError, razorpay.errors.ServerError) as error:
             raise BillingUnavailable(str(error)) from error

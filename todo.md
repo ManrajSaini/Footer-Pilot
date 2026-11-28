@@ -1,9 +1,10 @@
 # FooterPilot V1: what is left before launch
 
-Written on 2026-11-27, after the ninth review round. No code findings are open. Everything
-here needs the owner's accounts or a decision. The step-by-step versions of the checks are
+Written on 2026-11-27, after the ninth review round, and kept up to date since (last on
+2026-11-28). No code findings are open. Everything here needs the owner's accounts or a
+decision. The step-by-step versions of the checks are
 in `README.md` ("Launch checklist", "Deploying to Render", "Plans and billing"); the
-background is in `plan.md`, sections 16 to 19. Ideas for after V1 are in `later.md`.
+background is in `plan.md`, sections 16 to 20. Ideas for after V1 are in `later.md`.
 
 Tick an item here when it is done, and record the result in the README table it belongs to.
 
@@ -60,9 +61,25 @@ Tick an item here when it is done, and record the result in the README table it 
 - [ ] A renewal on its date, successful and failed.
 - [ ] The return to free when a cancelled plan's paid month runs out.
 - [ ] One change of seats with the running subscription cancelled first: once paid, once
-      abandoned. Only then set `SEAT_CHANGES_ENABLED=true`.
-- [ ] Recovery of a lost checkout by its attempt id (the steps are in the README's staging
-      checks).
+      abandoned. (The switch `SEAT_CHANGES_ENABLED` was removed on 2026-11-28: every
+      paying customer can change seats, and added seats are charged by the day.)
+      - Paid: done locally on 2026-11-28 (no webhook). The approved 4-seat subscription
+        was cancelled at Razorpay two seconds before the 7-seat one was created. The one
+        cancelled was waiting for the paid month to end, not one being charged.
+      - Also on 2026-11-28: a purchase with two subscriptions left open by earlier code
+        cancelled both first.
+      - Abandoned: done locally on 2026-11-28, with the per-day price (₹185.23 for one
+        seat, 58 days left of a 31-day cycle). The 7-seat subscription was cancelled
+        one second before the unpaid 8-seat one was created; the plan and its 7 seats
+        stay until the paid time ends, and the page says so.
+      - Still to do: both once more on the public address, with the webhook.
+- [x] Recovery of a lost checkout by its attempt id. Done locally on 2026-11-28: the
+      row of the unpaid 8-seat subscription was deleted and its attempt reopened; the
+      worker found it at Razorpay by the attempt id, gave it its row back, cancelled it
+      and closed the attempt. It did so on its second ten-minute round: on the first,
+      Razorpay answered "Too many requests" (its rate limit), the worker logged it and
+      tried again ten minutes later, as intended. That answer is now treated as
+      "try again later" everywhere (it was classed as a refusal before).
 - [ ] With a halted test subscription, buy again: the halted one is cancelled first.
 
 ## 4. Launch checklist and carried-over checks

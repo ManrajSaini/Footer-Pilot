@@ -40,8 +40,6 @@ os.environ.update(
         # High enough that the fake directory's dozen people all fit. Tests of the
         # free plan's limit lower it for themselves.
         "FREE_PLAN_MAX_EMPLOYEES": "50",
-        # On, so the seat-change flow is tested. Tests of the switch turn it off.
-        "SEAT_CHANGES_ENABLED": "true",
         "PRICE_DISPLAY": "$1 per user per month",
         "SETUP_CALL_URL": "https://example.com/book-a-call",
         # Empty, so that nothing from a developer's .env reaches a page under test,
