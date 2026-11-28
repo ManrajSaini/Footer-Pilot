@@ -9,23 +9,27 @@
 
   {% if not organization.is_connected %}
   <div class="mt-6 rounded-xl border border-red-200 bg-red-50 p-5" role="alert">
-    <h2 class="font-semibold text-red-900">FooterPilot is disconnected from your Google Workspace</h2>
+    <h2 class="text-lg font-semibold text-red-900">FooterPilot is disconnected from your Google Workspace</h2>
     {% if just_disconnected == "stopped" %}
-    <p class="mt-1 text-sm font-medium text-red-900">Everything has stopped: no mailbox will be changed from now on.</p>
+    <p class="mt-2 text-sm font-semibold text-red-900">Everything has stopped: no mailbox will be changed from now on.</p>
     {% elif just_disconnected == "finishing" %}
-    <p class="mt-1 text-sm font-medium text-red-900">
+    <p class="mt-2 text-sm font-semibold text-red-900">
       No new work will start. A few mailbox updates that were already under way may
       still finish in the next minute.
     </p>
     {% endif %}
-    <p class="mt-1 text-sm text-red-900">
-      Signatures already in place stay as they are, but new hires and changes are not
-      being applied. If you did not disconnect it yourself in Settings, the entry was
-      probably removed or changed on the Admin console's domain-wide delegation page.
-    </p>
+    <ul class="mt-3 list-disc space-y-1 pl-5 text-sm leading-6 text-red-900">
+      <li>Signatures already in place stay as they are.</li>
+      <li>New hires and changes are not being applied.</li>
+    </ul>
     <a href="/app/setup" class="mt-4 inline-block rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800">
       Reconnect
     </a>
+    <p class="mt-4 border-t border-red-200 pt-3 text-xs leading-5 text-red-800">
+      <span class="font-semibold">Did not disconnect it yourself in Settings?</span>
+      The entry was probably removed or changed on the Admin console's domain-wide
+      delegation page. Reconnect to add it again.
+    </p>
   </div>
   {% endif %}
 

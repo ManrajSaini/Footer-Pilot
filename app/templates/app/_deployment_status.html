@@ -18,14 +18,25 @@
     Done. {{ deployment.succeeded }} {{ "mailbox has" if deployment.succeeded == 1 else "mailboxes have" }} the signature.
     {% endif %}
   </p>
-  {% if removing %}
-  <p class="mt-1 text-sm text-slate-600">
-    New emails from these people have no signature now. FooterPilot will not put it
-    back until you choose "Apply to everyone" on the Signature page.
-  </p>
-  {% endif %}
-  {% if deployment.skipped %}
-  <p class="mt-1 text-sm text-slate-600">{{ deployment.skipped }} skipped; the reason is listed below.</p>
+  {% if removing or deployment.skipped %}
+  <ul class="mt-3 space-y-1.5 text-sm leading-6 text-slate-600">
+    {% if removing and deployment.succeeded %}
+    <li>New emails from these people have no signature now.</li>
+    {% endif %}
+    {% if removing %}
+    <li>
+      FooterPilot will not put it back until you choose
+      <strong class="font-semibold text-slate-900">Apply to everyone</strong> on the
+      <a href="/app/designer" class="font-semibold text-brand-700 underline">Signature page</a>.
+    </li>
+    {% endif %}
+    {% if deployment.skipped %}
+    <li>
+      <strong class="font-semibold text-slate-900">{{ deployment.skipped }} skipped.</strong>
+      The reason is in the list below.
+    </li>
+    {% endif %}
+  </ul>
   {% endif %}
   {% elif deployment.status == "completed_with_errors" %}
   <p class="text-lg font-semibold text-amber-700">
@@ -65,11 +76,31 @@
   <div class="mt-6">
     {% if removing %}
     <h2 class="text-sm font-semibold text-slate-900">Mailboxes that still have a signature</h2>
-    <p class="mt-1 text-xs text-slate-500">
-      "Failed": it could not be removed; try again. "Left alone": the signature in
-      Gmail is no longer the one FooterPilot set (the person changed it, or it could
-      not be checked), so it was not touched. "Not reached": this run stopped first.
-    </p>
+    {# Only the words that appear in the list below are explained. #}
+    {% set kinds = attention | map(attribute="kind") | list %}
+    <dl class="mt-3 space-y-2 rounded-lg bg-slate-50 px-4 py-3 text-sm leading-6">
+      {% if "failed" in kinds %}
+      <div class="sm:flex sm:gap-3">
+        <dt class="shrink-0 font-semibold text-slate-900 sm:w-24">Failed</dt>
+        <dd class="text-slate-600">It could not be removed, so the signature is still there.</dd>
+      </div>
+      {% endif %}
+      {% if "left_alone" in kinds %}
+      <div class="sm:flex sm:gap-3">
+        <dt class="shrink-0 font-semibold text-slate-900 sm:w-24">Left alone</dt>
+        <dd class="text-slate-600">
+          The signature in Gmail is no longer the one FooterPilot set: the person changed
+          it, or it could not be checked. It was not touched.
+        </dd>
+      </div>
+      {% endif %}
+      {% if "not_reached" in kinds %}
+      <div class="sm:flex sm:gap-3">
+        <dt class="shrink-0 font-semibold text-slate-900 sm:w-24">Not reached</dt>
+        <dd class="text-slate-600">This run stopped before it got to this mailbox.</dd>
+      </div>
+      {% endif %}
+    </dl>
     {% else %}
     <h2 class="text-sm font-semibold text-slate-900">Mailboxes without the signature</h2>
     <p class="mt-1 text-xs text-slate-500">The latest result for each included person who does not have it.</p>
@@ -89,21 +120,29 @@
       </li>
       {% endfor %}
     </ul>
+    {% if can_retry or left_alone %}
+    <div class="mt-4 flex flex-wrap gap-2">
+    {% endif %}
     {% if can_retry %}
     <button type="button" hx-post="{{ '/app/deployments/' ~ deployment.id ~ '/retry-removal' if removing else '/app/deployments/retry-failed' }}"
             hx-disabled-elt="this"
-            class="mt-4 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
+            class="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
       {{ "Try again" if removing else "Retry failed" }}
     </button>
     {% endif %}
     {% if left_alone %}
     {# Acts on this run's own "Left alone" list above, and on nothing else. #}
     <button type="button" hx-post="/app/deployments/{{ deployment.id }}/remove-left-alone"
-            hx-confirm="Remove the signature from the {{ left_alone }} {{ 'mailbox' if left_alone == 1 else 'mailboxes' }} listed as left alone, even though it was changed after FooterPilot set it? Whatever is there now will be gone. No other mailbox is touched."
+            data-confirm-title="Remove from {{ 'this mailbox' if left_alone == 1 else 'these ' ~ left_alone ~ ' mailboxes' }} as well?"
+            data-confirm-action="Remove" data-confirm-danger
+            hx-confirm="The signature in the {{ left_alone }} {{ 'mailbox' if left_alone == 1 else 'mailboxes' }} listed as left alone was changed after FooterPilot set it.&#10;Whatever is there now will be gone. No other mailbox is touched."
             hx-disabled-elt="this"
-            class="ml-2 mt-4 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50">
+            class="rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50">
       Remove from {{ "this one" if left_alone == 1 else "these " ~ left_alone }} as well
     </button>
+    {% endif %}
+    {% if can_retry or left_alone %}
+    </div>
     {% endif %}
   </div>
   {% endif %}

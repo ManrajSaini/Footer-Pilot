@@ -56,7 +56,8 @@
     {# They changed the signature after FooterPilot set it. Removing it is the admin's call, per person. #}
     <button type="button" hx-post="/app/employees/{{ employee.id }}/remove-signature"
             hx-target="closest tr" hx-swap="outerHTML" hx-disabled-elt="this"
-            hx-confirm="Remove the signature from the Gmail of {{ employee.full_name or employee.email }}, even though they changed it after FooterPilot set it? Whatever is there now will be gone."
+            data-confirm-title="Remove the signature anyway?" data-confirm-action="Remove it" data-confirm-danger
+            hx-confirm="{{ employee.full_name or employee.email }} changed their signature after FooterPilot set it.&#10;Whatever is in their Gmail now will be gone."
             class="mt-0.5 block font-semibold text-red-700 underline hover:text-red-900">
       Remove anyway
     </button>
@@ -71,7 +72,8 @@
             hx-vals='{"excluded": "{{ "false" if employee.excluded else "true" }}"}'
             hx-target="closest tr" hx-swap="outerHTML"
             {% if not employee.excluded and employee.applied_hash %}
-            hx-confirm="Exclude {{ employee.full_name or employee.email }}? The company signature will be removed from their Gmail. If they have changed it themselves, it is left as it is."
+            data-confirm-title="Exclude {{ employee.full_name or employee.email }}?" data-confirm-action="Exclude" data-confirm-danger
+            hx-confirm="The company signature will be removed from their Gmail.&#10;If they changed it themselves, it is left as it is."
             {% endif %}
             aria-pressed="{{ 'false' if employee.excluded else 'true' }}"
             title="{{ 'Excluded: has no company signature. Click to include them and apply it.' if employee.excluded else 'Included: gets the company signature. Click to exclude them and remove it from their Gmail.' }}"

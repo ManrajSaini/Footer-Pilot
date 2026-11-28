@@ -249,12 +249,13 @@ Checks. All three were run in a browser in fake mode on a scratch database (2026
 
 | Check | Result |
 |---|---|
-| `python -m app.cli signature-check <address>` after applying: Gmail returns the stored signature unchanged | not yet run. Removal relies on this; if it says NO, removal leaves every signature alone and asks the admin |
-| A person edits their signature in Gmail, then is excluded: it is left as it is | not yet run |
-| Remove the signature from everyone: a new email in each Gmail has no signature | not yet run |
+| `python -m app.cli signature-check <address>` after applying: Gmail returns the stored signature unchanged | Yes (2026-11-28), on four mailboxes of the test domain: two reads in a row agree, and each matches what was saved after the write. Removal relies on this; if it ever says NO, removal leaves every signature alone and asks the admin |
+| A person edits their signature in Gmail, then is excluded: it is left as it is | Yes (2026-11-28): the row said "Left as it is" and the edited signature stayed |
+| A person edits their signature in Gmail, then "Remove from everyone": that mailbox is listed as left alone, the others are emptied | Yes (2026-11-28) |
+| Remove the signature from everyone: a new email in each Gmail has no signature | not yet run (the run reported the mailboxes as emptied; a new email was not looked at) |
 | After removing, the next hourly sync and the daily re-apply leave the mailboxes empty | not yet run |
 | "Apply to everyone" after a removal puts the signature back for everyone included | not yet run |
-| Disconnect, then reconnect through the wizard | not yet run |
+| Disconnect, then reconnect through the wizard | Yes (2026-11-28) |
 | Delete account: rows gone, stored images gone, Razorpay subscriptions cancelled | not yet run |
 
 ## Security

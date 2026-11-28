@@ -2,7 +2,7 @@
 
 This is the build plan for V1 of FooterPilot (product description: `idea.md`). It is written for a coding assistant to implement phase by phase. V2 ideas live in `later.md` and must not be built now.
 
-**Where things stand (2026-11-27):** phases 0 to 8 are built and committed. A launch-readiness review and eight follow-up rounds have been worked through since (section 19, which starts with a summary of the result); that work is in the working tree and not committed yet. The database is at revision `0015` and the suite has 1,069 tests. V1 is not deployed. The last review lists no open code findings. What remains needs the owner's accounts: applying `render.yaml` on Render, the launch checklist and the staging checks (all in `README.md`), a read-only check against a real Gmail mailbox, Razorpay test-mode runs of the webhook, a renewal and the recovery of a lost checkout, Google's requirements for the restricted Gmail settings scope, legal review of the privacy policy and terms, and Razorpay live mode. See sections 16 and 19.
+**Where things stand (2026-11-27):** phases 0 to 8 are built, and a launch-readiness review with eight follow-up rounds has been worked through since (section 19, which starts with a summary of the result). All of it is committed and pushed. The database is at revision `0015`, the suite has 1,069 tests, and CI on GitHub passes. V1 is not deployed. The last review lists no open code findings. What remains needs the owner's accounts: applying `render.yaml` on Render, the launch checklist and the staging checks (all in `README.md`), a read-only check against a real Gmail mailbox, Razorpay test-mode runs of the webhook, a renewal and the recovery of a lost checkout, Google's requirements for the restricted Gmail settings scope, legal review of the privacy policy and terms, and Razorpay live mode. See sections 16 and 19.
 
 ## 1. How to use this plan
 
@@ -724,7 +724,7 @@ An outside review of the repository listed twelve findings, and eight follow-up 
 
 Decisions taken along the way, each explained where it was taken: runs are not pinned to a design revision (end of this section); a change of seats that is not paid for leaves the plan cancelled (after the fourth round); after a request to Razorpay that got no answer, the admin may buy again after one minute (sixth round); self-serve seat changes stay off until one has been watched on staging.
 
-Not verified by anyone yet, because each needs the owner's accounts: Gmail's read-back on a real mailbox, the real Razorpay webhook, a renewal on its date, recovery of a lost checkout and a cancel-first change of seats in Razorpay test mode, the Render deployment, the first CI run, and Google's requirements for the restricted scope. The README's launch checklist lists them.
+Not verified by anyone yet, because each needs the owner's accounts: Gmail's read-back on a real mailbox, the real Razorpay webhook, a renewal on its date, recovery of a lost checkout and a cancel-first change of seats in Razorpay test mode, the Render deployment, and Google's requirements for the restricted scope. The README's launch checklist lists them. (CI has run: the first run on GitHub failed because the workflow did not build the stylesheet, which is not committed; with that step added, lint, formatting, the CSS build and all 1,069 tests pass there.)
 
 ### First review (2026-11-26)
 

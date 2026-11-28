@@ -564,6 +564,8 @@ async def test_excluding_someone_removes_the_signature_we_gave_them(
     # The button warns before removing something from a mailbox.
     rows = (await client.get("/app/employees/rows", params={"q": "james"})).text
     assert "The company signature will be removed from their Gmail" in rows
+    # ... in the app's own box, not the browser's (js/confirm.js reads these).
+    assert 'data-confirm-title="Exclude James Okafor?"' in rows
 
     response = await exclude(client, designing, james.id, True)
     assert response.status_code == 200 and "Excluded" in response.text

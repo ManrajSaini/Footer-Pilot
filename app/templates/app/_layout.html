@@ -5,6 +5,31 @@
 <meta name="robots" content="noindex">
 <meta name="csrf-token" content="{{ csrf_token() }}">
 <script src="{{ static_url('js/localdates.js') }}" defer></script>
+<script src="{{ static_url('js/confirm.js') }}" defer></script>
+{% endblock %}
+
+{% block overlays %}
+{# The app's own confirmation box. js/confirm.js fills it in and opens it wherever a
+   button carries hx-confirm, in place of the browser's box. #}
+<dialog id="confirm-dialog" aria-labelledby="confirm-title"
+        class="m-auto w-[calc(100%-2rem)] max-w-md rounded-xl bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/50">
+  <div class="p-6">
+    <h2 id="confirm-title" data-confirm-title class="text-lg font-semibold text-balance break-words"></h2>
+    {# A line break in hx-confirm (&#10;) starts a new line here. text-balance: a sentence
+       that still wraps does so evenly, with no short word left alone on the last line. #}
+    <p data-confirm-text class="mt-2 text-sm leading-relaxed whitespace-pre-line text-balance text-slate-600"></p>
+    <div class="mt-4 flex justify-end gap-3">
+      <button type="button" data-confirm-cancel
+              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+        Cancel
+      </button>
+      <button type="button" data-confirm-ok
+              class="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 data-[danger]:bg-red-700 data-[danger]:hover:bg-red-800">
+        Continue
+      </button>
+    </div>
+  </div>
+</dialog>
 {% endblock %}
 
 {% block body_attrs %}hx-headers='{"X-CSRF-Token": "{{ csrf_token() }}"}'{% endblock %}
