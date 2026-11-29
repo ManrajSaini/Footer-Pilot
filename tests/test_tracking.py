@@ -293,10 +293,34 @@ async def test_click_address_needs_no_csrf_token_or_session(client, db, live):
 # --- Switching click counting off and on ----------------------------------------------
 
 
+async def test_a_new_organisation_starts_with_counting_off(
+    client, db, owner, mail, designing, run_jobs
+):
+    """Links go straight to the customer's site until the admin switches counting on:
+    no email of theirs depends on this service being up unless they chose that."""
+    async with db.session() as session:
+        organization = await session.get(Organization, owner.org_id)
+        # What a new organisation has (test_accounts); the fixture's owner switched it on.
+        organization.tracking_enabled = Organization.tracking_enabled.default.arg
+        assert organization.tracking_enabled is False
+        await session.commit()
+
+    page = (await client.get("/app/settings")).text
+    assert not re.search(r'name="tracking_enabled"[^>]*checked', page)
+    assert "It is off until you switch it on" in " ".join(page.split())
+
+    response = await client.post(APPLY, data=form(), headers=designing)
+    assert response.status_code == 200, response.text
+    await run_jobs()
+    html = mail.signature("admin@acme.test")
+    assert 'href="https://acme.test"' in html and "/c/" not in html
+    assert await rows(db, TrackedLink) == []
+
+
 async def test_tracking_off_puts_the_real_addresses_back(client, db, owner, mail, live, run_jobs):
     (link,) = await rows(db, TrackedLink)
     page = (await client.get("/app/settings")).text
-    assert re.search(r'name="tracking_enabled"[^>]*checked', page)  # on by default
+    assert re.search(r'name="tracking_enabled"[^>]*checked', page)  # this owner switched it on
 
     off = await client.post("/app/settings", data={"daily_enforce": "1"}, headers=live)
     assert "Settings saved" in off.text and "being updated" in off.text

@@ -101,7 +101,7 @@ To be run by hand against the test domain, with results recorded here.
 
 The Banner page puts one clickable image under everyone's signature. Upload an image (PNG, JPEG or GIF, up to 2 MB, shown at up to 600 px wide), say where it leads, add a description, check the preview and activate it. The description is required: it is what readers see when their mail program blocks images. Activating, replacing or removing a banner updates every included mailbox, with the same confirmation and progress page as "Apply to everyone". Earlier banners stay listed with their clicks.
 
-With click counting on (Settings, on by default), the banner, website and social links in a signature point at `{TRACKING_BASE_URL}/c/<token>?e=<employee id>`. That address records the click and redirects to the real destination. Email and phone links are never changed. The Analytics page shows clicks per day and per link for the last 7, 30 or 90 days.
+With click counting on (Settings; off until the admin switches it on), the banner, website and social links in a signature point at `{TRACKING_BASE_URL}/c/<token>?e=<employee id>`. That address records the click and redirects to the real destination. Email and phone links are never changed. The Analytics page shows clicks per day and per link for the last 7, 30 or 90 days.
 
 - A click row stores the link, the time and whose signature it was. No IP address and no user agent is kept.
 - Mail security scanners and link previewers that identify themselves are stored but not counted. Some do not identify themselves, so the numbers are a guide.
@@ -390,7 +390,7 @@ A deploy that changes the database starts the new worker while the migration may
 
 Deploy when no run is in progress (the dashboard shows one). Runs keep a list of their mailboxes since 2026-11-27, and a mailbox job does nothing for a run that has no list. A job queued by an older version therefore runs without error and without writing; its run is closed as "stopped" after 30 minutes. For a run that was applying the signature, the hourly check then brings every mailbox up to date. A "Remove from everyone" that was under way is not carried on with: start it again from Settings.
 
-Revision `0013` (run lists) was changed once after it was first written. Revision `0014` brings a database that ran the first form to the same shape as any other, so `migrate` is all that is needed; this was checked on a copy built that way. The newest revision is `0015` (checkout attempts record whether Razorpay was asked, and outlive a deleted account); it was checked on a copy at `0014` that already held attempts.
+Revision `0013` (run lists) was changed once after it was first written. Revision `0014` brings a database that ran the first form to the same shape as any other, so `migrate` is all that is needed; this was checked on a copy built that way. Revision `0015` (checkout attempts record whether Razorpay was asked, and outlive a deleted account) was checked on a copy at `0014` that already held attempts. The newest revision is `0016`: click counting is off for organisations created from then on; existing ones keep their setting.
 
 ### Going live with payments
 
@@ -441,10 +441,10 @@ Further checks on staging, from the launch-readiness review (`plan.md`, section 
 
 Before inviting customers:
 
-- [ ] `/privacy` and `/terms` reviewed, the parts in [square brackets] filled in, and `draft=True` removed in `app/web/public.py`
+- [x] `/privacy` and `/terms` filled in and accepted by the owner as final (2026-11-29, without a lawyer's review; `todo.md` lists what one should still see). `/contact` exists. A test fails if a part in [square brackets] is left on any of them
 - [ ] `/security` read through once more against what is deployed (hosting provider, image storage)
 - [ ] Decide whether step 1 of the setup wizard ("cannot read, send or delete anyone's email") should use the security page's wording ("no access to messages")
-- [ ] `SUPPORT_EMAIL`, `PRICE_DISPLAY` and `FREE_PLAN_MAX_EMPLOYEES` set
+- [ ] `SUPPORT_EMAIL`, `PRICE_DISPLAY` and `FREE_PLAN_MAX_EMPLOYEES` set; `HOSTING_REGION` says where the database is (the privacy policy shows it)
 - [ ] Google OAuth consent screen published (not in Testing)
 - [ ] Razorpay in live mode, with the webhook registered
 - [ ] `SENTRY_DSN` set, and a test error seen in Sentry

@@ -70,7 +70,9 @@ async def test_wizard_shows_everything_the_admin_needs(client: AsyncClient, make
         "https://www.googleapis.com/auth/gmail.settings.basic"
     ) in page
     assert 'href="https://admin.google.com/ac/owl/domainwidedelegation"' in page
-    assert "cannot read, send or delete" in page
+    # Exactly what the two permissions rule out, and no more than that.
+    assert "cannot read or send anyone's email and has no access to messages" in page
+    assert "delete anyone's email" not in page
     assert 'href="https://example.com/book-a-call"' in page
     assert 'hx-post="/app/setup/verify"' in page
     assert 'content="noindex"' in page

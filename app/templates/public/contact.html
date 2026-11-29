@@ -1,0 +1,42 @@
+{% extends "public/_document.html" %}
+
+{% block title %}Contact | FooterPilot{% endblock %}
+
+{% block meta %}
+<link rel="canonical" href="{{ marketing_base_url }}/contact">
+<meta name="description" content="How to reach FooterPilot: support, billing questions, privacy requests and security reports.">
+{% endblock %}
+
+{% block heading %}Contact{% endblock %}
+{% block lead %}
+How to reach us, and what to include so we can help quickly.
+{% endblock %}
+
+{% block document %}
+<h2>Write to us</h2>
+{% if support_email %}
+<p>
+  Email <a href="mailto:{{ support_email }}">{{ support_email }}</a>. We aim to answer
+  within two working days.
+</p>
+{% else %}
+<p>The contact address has not been published yet.</p>
+{% endif %}
+<p>It helps if you include:</p>
+<ul>
+  <li>your company's domain (for example <code>yourcompany.com</code>);</li>
+  <li>what you were doing, and what you saw;</li>
+  <li>for a billing question, the date and amount of the charge. Please do not send card or bank details.</li>
+</ul>
+
+<h2>What to write to us about</h2>
+<ul>
+  <li><strong>Help with setup or a signature.</strong> The setup wizard and the <a href="/security">security page</a> answer the most common questions.</li>
+  <li><strong>Billing.</strong> A charge you do not recognise, or a question about your plan. How plans and payment work is in the <a href="/terms">terms</a>.</li>
+  <li><strong>Your personal data.</strong> To ask what we hold about you, or to have it corrected or deleted, see the <a href="/privacy">privacy policy</a>. If you are an employee, please ask your company's Google Workspace administrator first.</li>
+  <li><strong>A security problem.</strong> Put "Security" in the subject line. Please give us a chance to fix it before telling anyone else.</li>
+</ul>
+
+<h2>Who we are</h2>
+<p>FooterPilot is a business based in Mohali, Punjab, India.</p>
+{% endblock %}

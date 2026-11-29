@@ -67,7 +67,9 @@ class Organization(Base):
     plan: Mapped[str] = mapped_column(String(20), default=Plan.FREE)
     # On the paid plan: how many employees the seats paid for cover.
     paid_seats: Mapped[int | None] = mapped_column(Integer)
-    tracking_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # Click counting sends the signature's links through this service. Off until
+    # the admin switches it on in Settings.
+    tracking_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     daily_enforce: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Directory sync. `sync_requested_at` lets the UI notice a sync that never finished

@@ -26,7 +26,7 @@ async def test_first_sign_in_creates_a_pending_organisation(db: Database):
     assert user.organization.name == "acme.test"
     assert user.organization.status == OrgStatus.PENDING
     assert user.organization.plan == "free"
-    assert user.organization.tracking_enabled is True
+    assert user.organization.tracking_enabled is False  # until the admin switches it on
 
 
 async def test_same_address_under_a_new_google_id_keeps_the_user(db: Database):

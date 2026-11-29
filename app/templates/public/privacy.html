@@ -15,9 +15,8 @@ What personal data FooterPilot collects, what it is used for, and how to have it
 {% block document %}
 <h2>Who we are</h2>
 <p>
-  FooterPilot is operated by [legal name of the business], [registered address]
-  ("FooterPilot", "we"). You can reach us at
-  {% if support_email %}<a href="mailto:{{ support_email }}">{{ support_email }}</a>{% else %}[contact email]{% endif %}.
+  FooterPilot is a business based in Mohali, Punjab, India ("FooterPilot", "we").
+  {% if support_email %}You can reach us at <a href="mailto:{{ support_email }}">{{ support_email }}</a>.{% else %}How to reach us is on the <a href="/contact">contact page</a>.{% endif %}
 </p>
 <p>
   When a company uses FooterPilot for its employees, that company decides what the
@@ -40,7 +39,7 @@ What personal data FooterPilot collects, what it is used for, and how to have it
 <ul>
   <li>The signature design, logo and banner image the administrator provides.</li>
   <li>For each click on a counted link in a signature: which link, the time, and which employee's signature it was in. We do not store the IP address or browser details of the person who clicked with it.</li>
-  <li>Server logs. Like any website, our servers keep a short-lived technical log of requests, which includes IP addresses. It is used to keep the service secure and to find faults, and is kept for [log retention period].</li>
+  <li>Server logs. Like any website, our servers keep a short-lived technical log of requests, which includes IP addresses. It is used to keep the service secure and to find faults, and is kept for at most 30 days.</li>
   <li>The state of the company's subscription: number of seats, status and renewal date.</li>
 </ul>
 <h3>What we do not collect</h3>
@@ -63,13 +62,19 @@ What personal data FooterPilot collects, what it is used for, and how to have it
 <h2>Who else handles it</h2>
 <p>We use these providers to run the service. Each handles data only to provide its service to us:</p>
 <ul>
-  <li><strong>Render</strong>: hosting of the application and its database, in [hosting region].</li>
+  <li><strong>Render</strong>: hosting of the application and its database{% if hosting_region %}, in {{ hosting_region }}{% endif %}.</li>
   <li><strong>Cloudflare</strong> (R2): storage of images, at public web addresses, so that email programs can show them.</li>
   <li><strong>Google</strong>: sign-in, and the directory and Gmail settings of the company's own Workspace.</li>
   <li><strong>Razorpay</strong>: payments.</li>
   {% if error_reporting %}<li><strong>Sentry</strong>: reports of technical errors, without cookies, form contents or personal details.</li>{% endif %}
 </ul>
-<p>[If any provider handles data outside your country, describe the transfer and its safeguards here.]</p>
+<p>
+  These providers keep and handle data on servers outside India as well as inside
+  it{% if hosting_region %} (our own database is in {{ hosting_region }}){% endif %}.
+  By using FooterPilot, a company agrees to its data being handled there. Each
+  provider is bound by its own published data protection terms, and we send them
+  no more than they need to provide their service.
+</p>
 
 <h2>Cookies</h2>
 <p>
@@ -86,20 +91,20 @@ What personal data FooterPilot collects, what it is used for, and how to have it
   <li>When an employee's photo changes, the earlier version stays stored until the account is deleted, so that emails already sent keep showing it.</li>
   <li>When the administrator deletes the account (Settings &gt; Delete account), the design, employee list, click counts and sign-in details are deleted from our database straight away. The stored images are removed within minutes. Copies may still be shown from caches we do not control (a content network, or the mail program of someone who received an email) for up to 30 days.</li>
   <li>We cannot change emails that were already sent. A signature inside a delivered email stays there; only its images stop loading.</li>
-  <li>Records of payment events are kept for [retention period], as tax and accounting rules require. They contain no names or contact details.</li>
+  <li>Records of payment events are kept for up to eight years, as tax and accounting rules require. They contain no names or contact details.</li>
   <li>If a payment was started and the payment provider never confirmed what became of it, a record of that attempt (a reference number, a number of seats and times; nothing that says whose it was) can stay for a few days after the account is deleted, until the provider confirms that nothing can be charged. Then it is deleted.</li>
-  <li>[Backups: state how long database backups are kept.]</li>
+  <li>Backups of the database are kept for up to seven days. Something that has been deleted can remain in a backup for that long, and then it is gone.</li>
 </ul>
 
 <h2>Your choices</h2>
 <ul>
   <li><strong>Administrators</strong> can exclude any employee, switch off click counting, disconnect the domain or delete the account, all from inside FooterPilot, and can remove our access in the Google Admin console at any time.</li>
   <li><strong>Anyone</strong> can ask what we hold about them and ask for it to be corrected or deleted, by writing to the address above. For employee data we will pass the request to the company concerned.</li>
-  <li>[Add the rights and the supervisory authority that apply under the laws you operate under.]</li>
+  <li><strong>The law where you live</strong> may give you further rights over your personal data, such as withdrawing consent or naming someone to act for you. We will honour them. If our answer does not satisfy you, you may be able to complain to the data protection authority of your country; in India that is the Data Protection Board of India.</li>
 </ul>
 
 <h2>Changes</h2>
-<p>If this policy changes in a way that matters, we will say so on this page. [State how customers will be told.]</p>
+<p>If this policy changes in a way that matters, we will say so on this page and change the date below, and we will email the administrator of each account before the change takes effect.</p>
 {% endblock %}
 
-{% block updated %}Last updated: [date]. {% endblock %}
+{% block updated %}Last updated: 29 November 2026. {% endblock %}

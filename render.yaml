@@ -80,6 +80,10 @@ services:
         sync: false
       - key: SUPPORT_EMAIL
         sync: false
+      # Shown in the privacy policy as where the data is kept. Keep it the same as
+      # `region` of the services and the database in this file.
+      - key: HOSTING_REGION
+        value: Singapore
       - key: SENTRY_DSN
         sync: false
 

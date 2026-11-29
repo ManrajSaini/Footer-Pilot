@@ -287,8 +287,9 @@ async def test_the_worker_heartbeat_logs_a_line_and_records_the_time(app, db, cl
     ("path", "heading", "is_draft"),
     [
         ("/security", "What we can and cannot access", False),
-        ("/privacy", "Privacy policy", True),
-        ("/terms", "Terms of service", True),
+        ("/privacy", "Privacy policy", False),
+        ("/terms", "Terms of service", False),
+        ("/contact", "Contact", False),
     ],
 )
 async def test_trust_pages(client: AsyncClient, path, heading, is_draft):
@@ -296,7 +297,7 @@ async def test_trust_pages(client: AsyncClient, path, heading, is_draft):
     assert response.status_code == 200
     assert f">{heading}</h1>" in response.text
     assert f'<link rel="canonical" href="http://testserver{path}">' in response.text
-    # Legal text is a draft until the owner has had it reviewed.
+    # The owner accepted the legal text as final on 2026-11-29: no draft notice.
     assert ("has not had legal review" in response.text) is is_draft
     # Readable without an account, and cacheable.
     assert "set-cookie" not in response.headers
@@ -314,11 +315,47 @@ async def test_security_page_names_exactly_the_scopes_the_app_uses(client: Async
 
 async def test_trust_pages_are_linked_and_listed(client: AsyncClient):
     home = (await client.get("/")).text
-    for path in ("/security", "/privacy", "/terms"):
+    for path in ("/security", "/privacy", "/terms", "/contact"):
         assert f'href="{path}"' in home
     sitemap = (await client.get("/sitemap.xml")).text
-    for path in ("/security", "/privacy", "/terms"):
+    for path in ("/security", "/privacy", "/terms", "/contact"):
         assert f"<loc>http://testserver{path}</loc>" in sitemap
+
+
+PLACEHOLDER = re.compile(r"\[[A-Z][^\]<>]{3,}\]")  # such as "[State the refund policy.]"
+
+
+async def test_the_legal_pages_have_nothing_left_to_fill_in(client: AsyncClient):
+    """A page that is not marked as a draft must not show a part still to be written."""
+    for path in ("/privacy", "/terms", "/contact", "/security"):
+        assert PLACEHOLDER.findall((await client.get(path)).text) == [], path
+    terms = " ".join((await client.get("/terms")).text.split())
+    # The owner's decisions.
+    assert "Payments are not refunded" in terms and "a charge made in error" in terms
+    assert "is not registered for GST at present" in terms
+    assert "at least 30 days before a change of price takes effect" in " ".join(terms.split())
+    assert "the courts at Mohali" in terms
+
+
+async def test_the_privacy_policy_names_the_hosting_region_only_when_it_is_set(
+    client: AsyncClient, monkeypatch
+):
+    page = (await client.get("/privacy")).text
+    assert "hosting of the application and its database." in page
+    monkeypatch.setattr(get_settings(), "hosting_region", "Singapore")
+    page = (await client.get("/privacy")).text
+    assert "hosting of the application and its database, in Singapore." in page
+    assert "our own database is in Singapore" in page
+
+
+async def test_the_contact_page_gives_the_address_when_there_is_one(
+    client: AsyncClient, monkeypatch
+):
+    assert "has not been published yet" in (await client.get("/contact")).text
+    monkeypatch.setattr(get_settings(), "support_email", "help@footerpilot.example")
+    page = (await client.get("/contact")).text
+    assert 'href="mailto:help@footerpilot.example"' in page
+    assert "has not been published yet" not in page
 
 
 async def test_error_reporting_is_only_mentioned_when_it_is_on(client: AsyncClient, monkeypatch):

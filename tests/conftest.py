@@ -200,6 +200,9 @@ def make_owner(db: Database, make_user: MakeUser) -> MakeUser:
             # What the fake Google reports for this domain, as a real connection stores.
             organization.google_customer_id = fake_customer_id(email)
             organization.connected_at = datetime.now(UTC)
+            # Click counting is off for a new organisation. These tests are of one
+            # whose admin has switched it on, so that counted links are covered.
+            organization.tracking_enabled = True
             await session.commit()
         async with db.session() as session:
             return await session.get(User, user.id)

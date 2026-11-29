@@ -1,4 +1,4 @@
-{# Layout for long text pages (security, privacy, terms). The page fills in `document`.
+{# Layout for long text pages (security, privacy, terms, contact). The page fills in `document`.
    Headings, paragraphs and lists inside it are styled here, so the text itself stays
    plain HTML that is easy to edit. #}
 {% extends "base.html" %}
@@ -9,10 +9,10 @@
   <p class="mt-4 text-lg leading-8 text-slate-600">{% block lead %}{% endblock %}</p>
 
   {% if draft %}
-  {# Remove `draft` in app/web/public.py once the text has been reviewed. #}
+  {# Shown only for a page passed `draft=True` in app/web/public.py. #}
   <p class="mt-8 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900" role="note">
     <strong>Draft.</strong> This page has not had legal review yet and is not final.
-    Text in [square brackets] still has to be filled in.
+    Any text in [square brackets] still has to be filled in.
   </p>
   {% endif %}
 

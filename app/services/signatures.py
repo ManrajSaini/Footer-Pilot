@@ -66,6 +66,9 @@ def default_design(organization: Organization, template: Template) -> SignatureD
     return SignatureDesign.model_validate(
         {
             "template": template,
+            # Employees' photos are shown only if the admin asks for them: by ticking
+            # the box in the designer, or by choosing the template built around them.
+            "fields": {"show_photo": template == "photo"},
             "company": {
                 "name": default_company_name(organization),
                 "website_url": f"https://{organization.domain}",

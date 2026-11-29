@@ -56,6 +56,9 @@ class Settings(BaseSettings):
 
     setup_call_url: str = ""
     support_email: str = ""
+    # Where the application and its database are hosted, as the privacy policy
+    # should state it, for example "Singapore". Empty: the policy names no place.
+    hosting_region: str = ""
     sentry_dsn: str = ""
 
     @model_validator(mode="after")

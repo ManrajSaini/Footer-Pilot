@@ -11,7 +11,15 @@ from app.web.templating import templates
 router = APIRouter()
 
 # Paths listed in the sitemap. Add new public, indexable pages here.
-SITEMAP_PATHS = ("/", "/email-signature-generator", "/pricing", "/security", "/privacy", "/terms")
+SITEMAP_PATHS = (
+    "/",
+    "/email-signature-generator",
+    "/pricing",
+    "/security",
+    "/privacy",
+    "/terms",
+    "/contact",
+)
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -20,7 +28,13 @@ async def home(request: Request) -> HTMLResponse:
 
 
 def _document(request: Request, name: str, *, draft: bool = False) -> HTMLResponse:
-    context = {"draft": draft, "error_reporting": bool(get_settings().sentry_dsn)}
+    settings = get_settings()
+    context = {
+        "draft": draft,
+        "error_reporting": bool(settings.sentry_dsn),
+        # Where the database is, as the privacy policy states it. Empty: not stated.
+        "hosting_region": settings.hosting_region,
+    }
     return templates.TemplateResponse(request, f"public/{name}.html", context)
 
 
@@ -31,16 +45,21 @@ async def security(request: Request) -> HTMLResponse:
     return _document(request, "security")
 
 
-# The two legal pages are drafts until the owner has had them reviewed and has
-# filled in the parts in [square brackets]. Then set draft=False.
+# The owner accepted the two legal pages as final on 2026-11-29. Pass draft=True
+# to show a notice on one that is being rewritten.
 @router.get("/privacy", response_class=HTMLResponse)
 async def privacy(request: Request) -> HTMLResponse:
-    return _document(request, "privacy", draft=True)
+    return _document(request, "privacy")
 
 
 @router.get("/terms", response_class=HTMLResponse)
 async def terms(request: Request) -> HTMLResponse:
-    return _document(request, "terms", draft=True)
+    return _document(request, "terms")
+
+
+@router.get("/contact", response_class=HTMLResponse)
+async def contact(request: Request) -> HTMLResponse:
+    return _document(request, "contact")
 
 
 @router.get("/robots.txt", include_in_schema=False)

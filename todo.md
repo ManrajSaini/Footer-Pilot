@@ -94,14 +94,43 @@ Tick an item here when it is done, and record the result in the README table it 
 
 ## 5. Decisions and non-code work
 
-- [ ] Legal review of `/privacy` and `/terms`; fill in the parts in [square brackets];
-      remove `draft=True` in `app/web/public.py`.
+- [x] Legal review of `/privacy` and `/terms`; fill in the parts in [square brackets];
+      remove `draft=True` in `app/web/public.py`. Done 2026-11-29: every part is
+      filled in and the owner accepted the pages as final, without a lawyer's review
+      (the points a lawyer or accountant should still see are listed below).
+      - Filled in on 2026-11-29 from the owner's answers: the business (FooterPilot,
+        Mohali, Punjab, India), no GST registration yet, 30 days' notice of a price
+        change, the courts at Mohali. A contact page (`/contact`) was added.
+      - Refund policy (the owner's decision): no refunds, except a charge made in
+        error, which is returned in full.
+      - Written without legal advice, for a lawyer or accountant to check: the limit
+        on liability; payment records kept up to eight years; the wording on GST;
+        the paragraph on data handled outside India; the rights under Indian data
+        protection law.
+      - Promises the pages now make, to keep or to change: an email to every
+        administrator 30 days before a change of price or of the terms; an answer
+        within two working days; unused accounts closed only after twelve months
+        and 30 days' notice. FooterPilot sends no email by itself, so these are sent
+        by hand.
+      - To check at deployment: server logs kept at most 30 days and database
+        backups at most seven days (both depend on the Render plan), and
+        `HOSTING_REGION` matching the region in `render.yaml`.
+      - Razorpay usually asks for a refund and cancellation policy and a contact
+        page with an address before live mode (not re-checked): see section 6.
 - [ ] Read `/security` once more against what is actually deployed.
-- [ ] Decide whether click counting and photos start switched off for the pilot.
-- [ ] Decide whether the wizard should say "no access to messages" where it now says
-      "cannot read, send or delete anyone's email".
-- [ ] Set the price (`PRICE_DISPLAY`), the free limit (`FREE_PLAN_MAX_EMPLOYEES`) and
-      `SUPPORT_EMAIL`.
+- [x] Decide whether click counting and photos start switched off for the pilot.
+      Decided 2026-11-28: both off. Click counting is off for a new organisation
+      until the admin switches it on in Settings (existing ones keep what they
+      have). A new design shows photos only with the Photo template; the admin can
+      tick the box in the designer.
+- [x] Decide whether the wizard should say "no access to messages" where it now says
+      "cannot read, send or delete anyone's email". Decided 2026-11-28: changed to
+      "cannot read or send anyone's email and has no access to messages. The only
+      thing it changes is the signature."
+- [ ] Set the price (`PRICE_DISPLAY`) and the free limit (`FREE_PLAN_MAX_EMPLOYEES`):
+      to be decided with the pricing research of 2026-11-28 (`reports/`, not in git).
+- [ ] `SUPPORT_EMAIL` is set on the development machine. At deployment: set the same
+      address on Render, and send it a test message to see that it arrives.
 - [ ] Wizard screenshots or a short video for the Admin console step.
 
 ## 6. Last

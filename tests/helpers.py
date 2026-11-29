@@ -54,7 +54,6 @@ BASE_FORM = {
     "logo_asset_id": "",
     "logo_width": "120",
     "logo_link_url": "",
-    "show_photo": "1",
     "show_job_title": "1",
     "show_department": "1",
     "show_phone_work": "1",

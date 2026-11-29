@@ -134,6 +134,26 @@ async def test_choosing_a_template_creates_the_draft(client: AsyncClient, db, ow
     assert "Draft · not applied to everyone yet" in page
 
 
+@pytest.mark.parametrize(
+    ("template", "photos"),
+    [("classic", False), ("side-logo", False), ("minimal", False), ("photo", True)],
+)
+async def test_a_new_design_shows_photos_only_if_the_template_is_built_around_them(
+    client: AsyncClient, db, owner, template, photos
+):
+    """Employees' photos are not put into signatures unless the admin asks for them."""
+    headers = sign_in(client, owner)
+    await client.post("/app/designer/start", data={"template": template}, headers=headers)
+    assert (await draft(db, owner.org_id)).fields.show_photo is photos
+    page = (await client.get("/app/designer")).text
+    assert bool(re.search(r'name="show_photo"[^>]*checked', page)) is photos
+
+
+def test_the_public_generator_still_shows_a_photo_that_is_given():
+    """The default there is unchanged: the person supplies their own photo."""
+    assert SignatureDesign().fields.show_photo is True
+
+
 async def test_unknown_template_is_rejected(client: AsyncClient, db, owner):
     headers = sign_in(client, owner)
     response = await client.post("/app/designer/start", data={"template": "fancy"}, headers=headers)
@@ -178,6 +198,7 @@ async def test_page_shows_the_saved_draft_and_a_preview(client: AsyncClient, db,
             font_family="Georgia",
             company_tagline="Tools for busy teams",
             social_linkedin="linkedin.com/company/acme",
+            show_photo="1",
             show_department=None,
         ),
         headers=designing,
