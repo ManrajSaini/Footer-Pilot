@@ -19,7 +19,7 @@
       class="mt-4 flex flex-wrap items-end gap-3">
   <label class="block">
     <span class="text-sm font-medium text-slate-700">{{ label }}</span>
-    <input type="number" name="seats" value="{{ value }}" min="1" max="{{ max_seats }}" step="1" required
+    <input type="number" name="seats" value="{{ value }}" min="{{ min_seats }}" max="{{ max_seats }}" step="1" required
            inputmode="numeric" class="mt-1 {{ input_class }}">
   </label>
   <button type="submit" class="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
@@ -142,8 +142,9 @@
       pay for them only for the days left until your renewal; fewer seats apply from
       your next renewal.
       You have {{ coverage.included }} included {{ "employee" if coverage.included == 1 else "employees" }} now.
+      {% if min_seats > 1 %}The paid plan starts at {{ min_seats }} seats.{% endif %}
     </p>
-    {{ seats_form("Seats", [suggested_seats, 1] | max, "Review change") }}
+    {{ seats_form("Seats", [suggested_seats, min_seats] | max, "Review change") }}
 
     {% else %}
     <p class="mt-1 text-2xl font-semibold">Free</p>
@@ -171,7 +172,8 @@
     <div class="mt-6 rounded-lg border border-brand-100 bg-brand-50 p-5">
       <h3 class="font-semibold text-slate-900">Paid plan</h3>
       <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700">
-        <li>You choose the number of seats. One seat covers one employee.</li>
+        <li>You choose the number of seats{% if min_seats > 1 %}, from {{ min_seats }} upwards{% endif %}. One seat covers one employee.</li>
+        <li>No setup fee and no platform fee: you pay for seats and nothing else.</li>
         <li>The "Powered by FooterPilot" link is removed from every signature.</li>
         <li>Billed each month. Add seats when you hire; cancel whenever you like.</li>
       </ul>

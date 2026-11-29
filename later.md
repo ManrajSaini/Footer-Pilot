@@ -157,6 +157,26 @@ V1; each is a known limit or a decision that could be revisited.
   dialog (`confirm.js`); the longer ones (apply to everyone, remove, disconnect,
   delete) are still separate Alpine dialogs. They look the same; the code is double.
 
+## Pricing, left for later (2026-11-29)
+
+From the pricing research (`reports/`, not in git) and the owner's decisions for launch.
+
+- **A second, dearer plan** (the research suggests about 1.5 times the price) once its
+  features exist: signatures by department or group, scheduled and targeted banners,
+  several admins, analytics export.
+- **Lower rates for large teams.** At a flat ₹99 a 200-person company pays two to three
+  times what the cheapest rivals charge.
+- **Annual billing**, as a year paid once (almost every annual bill would be above the
+  ₹15,000 that a card mandate allows without approval each time). Not while the
+  product is still changing.
+- **A trial of the paid plan.** With no refunds, a company larger than the free plan
+  covers cannot see the full rollout before paying. Fourteen days of the paid plan,
+  falling back to free, would close that.
+- **Customers outside India**: international cards at Razorpay, prices in dollars,
+  and Google's verification first.
+- **Testing the price**: conversations with Workspace admins, and a discount code for
+  alternate weeks, before changing the list price.
+
 ## Growth work (non-code or mostly content)
 
 - Comparison pages against existing signature tools.

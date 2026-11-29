@@ -129,7 +129,7 @@ A click made while writing a message (on the signature in the draft) is counted 
 
 **Free plan.** Covers up to `FREE_PLAN_MAX_EMPLOYEES` included employees (default 5), and signatures carry a "Powered by FooterPilot" link.
 
-**Paid plan.** The admin buys a number of **seats**; one seat covers one employee, and the link is removed. It is a monthly Razorpay subscription for that many seats. Buying, changing and cancelling are on the Billing page; `/pricing` describes the plans (`PRICE_DISPLAY` is the text shown there, and the Billing page shows the per-seat price read from the Razorpay plan).
+**Paid plan.** The admin buys a number of **seats**, at least `PAID_PLAN_MIN_SEATS` (5): a smaller team can still buy the plan, to remove the link, and pays for five. There is no setup or platform fee. one seat covers one employee, and the link is removed. It is a monthly Razorpay subscription for that many seats. Buying, changing and cancelling are on the Billing page; `/pricing` describes the plans (`PRICE_DISPLAY` is the text shown there, and the Billing page shows the per-seat price read from the Razorpay plan).
 
 On either plan, anyone included beyond what the plan covers is "over the plan limit": they are not written to, and the dashboard, the employees page and the designer say so. Who is covered follows a fixed order: people who already have the company signature, then whoever FooterPilot saw first, then by address. Excluding someone gives their place to the next person. A seat (or a place within the free limit) is only ever used by someone with a Gmail mailbox: a person the directory lists without one is reported as skipped and takes none.
 

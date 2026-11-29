@@ -93,7 +93,11 @@ async def pricing(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "public/pricing.html",
-        {"free_limit": settings.free_plan_max_employees, "price_display": settings.price_display},
+        {
+            "free_limit": settings.free_plan_max_employees,
+            "price_display": settings.price_display,
+            "min_seats": plans.min_seats(),
+        },
     )
 
 
@@ -123,6 +127,7 @@ async def billing_page(
             # Never suggest fewer than the seats they have, or will have.
             (view.upcoming or view.current).quantity if view.current else 0,
         ),
+        "min_seats": plans.min_seats(),
         "max_seats": plans.MAX_SEATS,
         "free_limit": settings.free_plan_max_employees,
         "seat_price": money(price.amount, price.currency) if price else None,

@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     razorpay_webhook_secret: SecretStr = SecretStr("")
     razorpay_plan_id: str = ""
     free_plan_max_employees: int = 5
+    # The fewest seats the paid plan is sold with. A smaller team can still buy
+    # it (to remove the "Powered by" link) and pays for this many.
+    paid_plan_min_seats: int = 5
     price_display: str = ""
 
     setup_call_url: str = ""

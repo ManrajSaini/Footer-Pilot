@@ -575,9 +575,10 @@ async def test_an_earlier_unpaid_attempt_is_cancelled(client, db, owner, billing
         ("1.5", "whole number"),
         ("-3", "whole number"),
         ("٣", "whole number"),
-        ("0", "between 1 and 100,000"),
-        ("100001", "between 1 and 100,000"),
-        ("99999999999999999999", "between 1 and 100,000"),
+        ("0", "The paid plan starts at 5 seats"),
+        ("4", "The paid plan starts at 5 seats. Choose 5 or more."),
+        ("100001", "between 5 and 100,000"),
+        ("99999999999999999999", "between 5 and 100,000"),
     ],
 )
 async def test_seat_numbers_that_make_no_sense_are_refused(
@@ -597,14 +598,14 @@ async def test_real_checkout_is_opened_with_our_subscription(
     page = await read(client, "/app/billing")
     assert "https://checkout.razorpay.com/v1/checkout.js" in page and "js/billing.js" in page
 
-    response = await client.post("/app/billing/subscribe", data={"seats": "3"}, headers=headers)
+    response = await client.post("/app/billing/subscribe", data={"seats": "6"}, headers=headers)
     options = json.loads(response.headers["HX-Trigger-After-Settle"])["open-checkout"]
     (row,) = await subscriptions(db)
     assert options["subscription_id"] == row.razorpay_subscription_id
     assert options["key"] == "rzp_fake_key"
     assert options["prefill"]["email"] == "admin@acme.test"
     assert "readonly" not in options  # the admin may enter another email and a phone
-    assert "3 employees" in options["description"]
+    assert "6 employees" in options["description"]
     # No amount is sent to the browser to pass on: Razorpay holds it with the subscription.
     assert "amount" not in options and "secret" not in json.dumps(options).lower()
 
@@ -913,6 +914,58 @@ def test_the_amount_for_extra_seats_is_rounded_and_has_a_minimum():
     assert due(0, 10, 30) == 0  # fewer seats: nothing today
 
 
+async def test_the_paid_plan_starts_at_five_seats(client, db, owner, headers, billing):
+    """The owner's rule: no paid plan below five seats. A smaller team may still buy
+    it, and pays for five."""
+    assert get_settings().paid_plan_min_seats == 5
+
+    page = await read(client, "/app/billing")
+    assert re.search(r'name="seats" value="7" min="5"', page)  # seven people are included
+    assert "from 5 upwards" in page and "No setup fee and no platform fee" in page
+
+    for path in ("/app/billing/quote", "/app/billing/subscribe"):
+        response = await client.post(path, data={"seats": "4"}, headers=headers)
+        assert "The paid plan starts at 5 seats" in response.text
+    assert await subscriptions(db) == [] and billing.created == []
+
+    five = await client.post("/app/billing/quote", data={"seats": "5"}, headers=headers)
+    assert "5 seats at ₹99 each: ₹495 per month." in squash(five.text)
+
+
+async def test_a_small_team_is_offered_the_minimum_not_its_headcount(
+    client, db, owner, headers, directory, app
+):
+    # Three people left in the directory: the form still starts at five.
+    del directory.users[3:]
+    await sync_org(db, app.state.google, app.state.storage, owner.org_id)
+    page = await read(client, "/app/billing")
+    assert re.search(r'name="seats" value="5" min="5"', page)
+
+
+async def test_fewer_than_the_minimum_cannot_be_chosen_later_either(
+    client, db, owner, live, run_jobs
+):
+    await go_paid(client, db, live, run_jobs, seats=7)
+    response = await client.post("/app/billing/quote", data={"seats": "4"}, headers=live)
+    assert "The paid plan starts at 5 seats" in response.text
+    down = await client.post("/app/billing/quote", data={"seats": "5"}, headers=live)
+    assert "Nothing extra is charged today" in squash(down.text)
+
+
+def test_the_minimum_is_a_setting(monkeypatch):
+    monkeypatch.setattr(get_settings(), "paid_plan_min_seats", 10)
+    assert plans.min_seats() == 10
+    monkeypatch.setattr(get_settings(), "paid_plan_min_seats", 0)
+    assert plans.min_seats() == 1  # never fewer than one seat
+
+
+async def test_the_pricing_page_states_the_minimum_and_that_there_are_no_other_fees(client):
+    page = squash((await client.get("/pricing")).text)
+    assert "No setup fee. No platform fee. You pay per seat, from 5 seats." in page
+    assert "pays for 5 and gets the signature without" in page
+    assert "you pay for it only for the days left until your renewal" in page
+
+
 async def test_every_paying_customer_can_change_seats(client, db, owner, live, run_jobs):
     """There is no switch: the form is on the Billing page of every paid plan."""
     from app.config import Settings
@@ -1147,9 +1200,9 @@ async def test_only_one_subscription_is_ever_left_alive_at_the_provider(
     assert await alive() == [first]
     second = await change_seats(client, db, live, run_jobs, 7)
     assert await alive() == [second]
-    third = await change_seats(client, db, live, run_jobs, 4, at=T0 + 2000)
+    third = await change_seats(client, db, live, run_jobs, 6, at=T0 + 2000)
     assert await alive() == [third]
-    await end_cycle(client, db, billing, run_jobs, third, 4)
+    await end_cycle(client, db, billing, run_jobs, third, 6)
     assert await alive() == [third]
     await client.post("/app/billing/cancel", headers=live)
     assert await alive() == []
@@ -1591,7 +1644,7 @@ async def test_billing_is_kept_apart_between_organisations(
     await client.post("/app/billing/cancel", headers=globex_headers)
     assert billing.cancellations == []
     # Globex buying seats does not touch Acme's subscription.
-    await checkout(client, db, globex_headers, 3)
+    await checkout(client, db, globex_headers, 6)
     assert billing.cancellations == []
     assert (await organisation(db, owner.org_id)).paid_seats == 7
     assert (await organisation(db, globex.org_id)).plan == Plan.FREE
@@ -3113,7 +3166,7 @@ async def test_checkouts_that_fill_the_pool_all_get_through(db, owner, billing, 
         async with tight.session() as session:
             organization = await session.get(Organization, org_id)
             subscription, _ = await billing_service.start_checkout(
-                session, billing, organization, 3
+                session, billing, organization, 6
             )
             return subscription.razorpay_subscription_id
 

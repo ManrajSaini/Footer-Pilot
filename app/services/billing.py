@@ -510,8 +510,11 @@ async def quote(
     now: datetime | None = None,
 ) -> Quote:
     """Price a purchase of `seats` seats. Raises SeatsRefused or BillingError."""
-    if not 1 <= seats <= plans.MAX_SEATS:
-        raise SeatsRefused(f"Choose a number between 1 and {plans.MAX_SEATS:,}.")
+    fewest = plans.min_seats()
+    if seats < fewest and fewest > 1:
+        raise SeatsRefused(f"The paid plan starts at {fewest} seats. Choose {fewest} or more.")
+    if not fewest <= seats <= plans.MAX_SEATS:
+        raise SeatsRefused(f"Choose a number between {fewest} and {plans.MAX_SEATS:,}.")
     price = await gateway.plan_price()
     now = now or _now()
     view = await overview(session, organization.id, now)

@@ -678,6 +678,7 @@ Settings to define in `config.py` and `.env.example`:
 | `FREE_PLAN_MAX_EMPLOYEES` | Default 5 |
 | `PRICE_DISPLAY` | Text shown on the pricing page |
 | `SETUP_CALL_URL`, `SUPPORT_EMAIL` | The wizard's link; the address on the contact and privacy pages |
+| `PAID_PLAN_MIN_SEATS` | The fewest seats the paid plan is sold with. Default 5 |
 | `HOSTING_REGION` | Where the database is, as the privacy policy states it (`render.yaml` sets it to its region) |
 | `SENTRY_DSN` | Optional |
 
@@ -883,6 +884,7 @@ Done with the owner on a developer machine, with the real Google Workspace test 
 - **Click counting and photos start switched off** (the owner's decisions). A new organisation's links go straight to its own site until the admin switches counting on in Settings, so no customer's email depends on this service being up unless they chose that; organisations that exist keep their setting (revision `0016` changes the default only). A new design shows employees' photos only with the Photo template; with the others the admin ticks the box. The public generator is unchanged: there a person gives their own photo.
 - **The wizard's claim is exact** (section 18, "One claim").
 - **The legal pages are complete** (2026-11-29, from the owner's answers; `todo.md` lists what was written without legal advice and the promises the pages now make). Refunds: none, except a charge made in error. The owner accepted them as final, so the draft notice is gone. There is a contact page, linked from every footer, and the privacy policy names the hosting region from `HOSTING_REGION`.
+- **Pricing for launch** (the owner's decisions of 2026-11-29, after research into what rivals charge; the report is in `reports/`, outside git). ₹99 per seat per month and a free plan for 5 employees stay. The paid plan starts at 5 seats (`plans.min_seats`, checked in `quote`; the Billing form starts there too), with no setup or platform fee, which several rivals charge. A company moving from free to paid pays for every seat. Monthly billing only, India only, no trial period, refunds only for a charge made in error. Left for later: a second plan with the features not built yet, lower rates for large teams, annual billing, other currencies.
 - **Razorpay's rate limit is "try again later".** It arrives as a bad request, which was classed as a refusal. The worker's round was unaffected (it tries again either way), but a customer starting a payment would have read "The payment provider refused: Too many requests". It is recognised by its words, because Razorpay's library passes on nothing else.
 
-**Still open.** The Render deployment and its first-deploy checks; Razorpay's webhook, a renewal and the checks above once more on the public address; the launch checklist; signature layout in Outlook and Apple Mail; legal review of the privacy policy and terms; price, plans and free limit (research under way on 2026-11-28) and the support address; the production Google Cloud project; Razorpay live mode.
+**Still open.** The Render deployment and its first-deploy checks; Razorpay's webhook, a renewal and the checks above once more on the public address; the launch checklist; signature layout in Outlook and Apple Mail; the support address on Render; screenshots for the Admin console step; the production Google Cloud project; Razorpay live mode.

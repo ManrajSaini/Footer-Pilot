@@ -127,8 +127,21 @@ Tick an item here when it is done, and record the result in the README table it 
       "cannot read, send or delete anyone's email". Decided 2026-11-28: changed to
       "cannot read or send anyone's email and has no access to messages. The only
       thing it changes is the signature."
-- [ ] Set the price (`PRICE_DISPLAY`) and the free limit (`FREE_PLAN_MAX_EMPLOYEES`):
-      to be decided with the pricing research of 2026-11-28 (`reports/`, not in git).
+- [x] Price and plans for launch. Decided on 2026-11-29, with the pricing research of
+      2026-11-28 (`reports/`, not in git) in hand:
+      - ₹99 per seat per month; the free plan covers 5 employees, with the link.
+      - A company that goes from free to paid pays for every seat it buys.
+      - The paid plan starts at 5 seats (`PAID_PLAN_MIN_SEATS`). No setup fee and no
+        platform fee, and the pricing page says so.
+      - Monthly billing only: no annual plan while the product is still changing.
+      - India only for now: no prices in other currencies, international cards
+        not switched on.
+      - No 14-day trial: the free plan is the way to try it.
+      - Refunds only for a charge made in error.
+      - Not decided: a second, dearer plan (its features are not built), and lower
+        rates for large teams.
+- [ ] At deployment: `PRICE_DISPLAY` set to the price in words, and the Razorpay plan
+      created at the same amount.
 - [ ] `SUPPORT_EMAIL` is set on the development machine. At deployment: set the same
       address on Render, and send it a test message to see that it arrives.
 - [ ] Wizard screenshots or a short video for the Admin console step.

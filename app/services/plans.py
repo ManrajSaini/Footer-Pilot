@@ -154,9 +154,15 @@ async def coverage(session: AsyncSession, organization: Organization) -> Coverag
 MAX_SEATS = 100_000
 
 
+def min_seats() -> int:
+    """The fewest seats the paid plan is sold with (`PAID_PLAN_MIN_SEATS`)."""
+    return min(max(1, get_settings().paid_plan_min_seats), MAX_SEATS)
+
+
 async def suggested_seats(session: AsyncSession, org_id: uuid.UUID) -> int:
-    """The number of seats that covers everyone included now (at least one)."""
-    return max(1, await count_included(session, org_id))
+    """The number of seats that covers everyone included now, and no fewer than
+    the paid plan is sold with."""
+    return max(min_seats(), await count_included(session, org_id))
 
 
 async def refresh_coverage(session: AsyncSession, organization: Organization) -> set[uuid.UUID]:

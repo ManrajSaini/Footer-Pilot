@@ -74,6 +74,8 @@ services:
         sync: false
       - key: FREE_PLAN_MAX_EMPLOYEES
         value: "5"
+      - key: PAID_PLAN_MIN_SEATS
+        value: "5"
       - key: PRICE_DISPLAY
         sync: false
       - key: SETUP_CALL_URL
@@ -186,6 +188,8 @@ services:
           type: web
           envVarKey: RAZORPAY_PLAN_ID
       - key: FREE_PLAN_MAX_EMPLOYEES
+        value: "5"
+      - key: PAID_PLAN_MIN_SEATS
         value: "5"
       # Entered here as well (it may be left empty), so job failures are reported too.
       - key: SENTRY_DSN
